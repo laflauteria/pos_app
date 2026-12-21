@@ -1,0 +1,8 @@
+LA FLAUTERIA POS + COMPRAS PROVEEDORES V10
+
+Novedades incluidas:
+- Nueva seccion "Compras" en el menu lateral para registro diario en caja.
+- Campos: Fecha (por default hoy), Proveedor (Torres, 3B, Java, Polleria, Carniceria, HR Foods y Otro con campo de texto), Producto desde diccionario estandarizado (con alta rapida de nuevos insumos), Unidad de medida (kg, pieza, litro, paquete, etc.), Cantidad y Precio total.
+- Calculo automatico de Costo unitario (Precio total / Cantidad) y registro exacto de fecha y hora de captura.
+- Guardado doble: respaldo inmediato en data/compras_proveedores.csv + sincronizacion automatica con Google Sheets (configurable en la subpestana "Conexion Google Sheets").
+- El archivo .bat instala automaticamente gspread y google-auth en el entorno virtual.

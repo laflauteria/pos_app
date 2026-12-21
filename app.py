@@ -1,0 +1,2575 @@
+
+import streamlit as st
+from datetime import datetime, date, timedelta
+from pathlib import Path
+import pandas as pd
+import uuid
+
+st.set_page_config(
+    page_title="La Flauteria - POS",
+    page_icon="🌮",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# =========================
+# ARCHIVOS
+# =========================
+
+DATA_DIR = Path("data")
+DATA_DIR.mkdir(exist_ok=True)
+
+ORDERS_FILE = DATA_DIR / "pedidos.csv"
+EXPENSES_FILE = DATA_DIR / "gastos_caja.csv"
+CASH_CUTS_FILE = DATA_DIR / "cortes_caja.csv"
+WASTE_FILE = DATA_DIR / "mermas_sobrantes.csv"
+REQUISITIONS_FILE = DATA_DIR / "requisiciones_compras.csv"
+PRODUCTS_CONFIG_FILE = DATA_DIR / "config_productos.csv"
+TEAM_CONFIG_FILE = DATA_DIR / "config_equipo.csv"
+PRODUCT_VARIANTS_FILE = DATA_DIR / "config_variantes.csv"
+PURCHASES_FILE = DATA_DIR / "compras_proveedores.csv"
+PURCHASE_CATALOG_FILE = DATA_DIR / "catalogo_insumos_compras.csv"
+GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
+GSHEETS_CONFIG_FILE = DATA_DIR / "config_google_sheets.json"
+
+ASSETS_DIR = Path("assets")
+ASSETS_DIR.mkdir(exist_ok=True)
+LOGO_FILE = ASSETS_DIR / "logo_flauteria.png"
+
+ADMIN_CANCEL_PASSWORD = "LaFlauteria"
+
+DEFAULT_REQUISITION_ITEMS = [
+    {"descripcion": "Pechuga de pollo", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Papa", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Chorizo", "gramaje": "unidad", "medida": 0},
+    {"descripcion": "Carne de puerco", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Longaniza", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Queso Oaxaca", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Queso manchego", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Crema", "gramaje": "litro", "medida": 0},
+    {"descripcion": "Lechuga", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Cebolla", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Tomate / jitomate", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Tomatillo", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Chile", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Tortilla para flauta", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Bolillo", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Manteca / aceite", "gramaje": "kg/litro", "medida": 0},
+    {"descripcion": "Mango", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Fresa", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Pepino", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Limon", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Jamaica", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Tamarindo", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Horchata / concentrado", "gramaje": "kg/litro", "medida": 0},
+    {"descripcion": "Azucar", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Hielo", "gramaje": "bolsa", "medida": 0},
+    {"descripcion": "Coca Cola", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Fanta", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Sprite", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Naranjada", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Del Valle mango", "gramaje": "pieza", "medida": 0},
+    {"descripcion": "Del Valle durazno", "gramaje": "pieza", "medida": 0},
+]
+
+# =========================
+# CONFIGURACION DE MENU
+# =========================
+
+DEFAULT_EMPLEADOS = ["Admin", "Marylin", "Victor", "Naomi", "Daniela"]
+
+SABORES_FLAUTA = ["Pollo", "Papa con chorizo", "Tinga", "Cochinita pibil", "Queso"]
+SABORES_AGUA = ["Fresa", "Maracuya con mango", "Horchata", "Pepino limon", "Mango", "Jamaica", "Tamarindo"]
+REFRESCOS = {
+    "Agua Ciel": 15,
+    "Naranjada": 20,
+    "Sprite": 20,
+    "Fanta": 20,
+    "Coca Cola": 25,
+    "Del Valle mango": 25,
+    "Del Valle durazno": 25,
+}
+SABORES_BOLIS = ["Oreo", "Fresa", "Nutella", "Cafe"]
+
+PRESENTACION = ["Vaso", "Charola"]
+QUITAR_OPCIONES = ["Sin lechuga", "Sin queso", "Sin crema", "Sin salsa"]
+SALSAS = ["Salsa verde", "Salsa roja"]
+BEBIDAS_COMBO = [f"Agua de {x}" for x in SABORES_AGUA] + list(REFRESCOS.keys())
+
+def slug(text):
+    return (
+        str(text).lower()
+        .replace(" ", "_")
+        .replace("á", "a").replace("é", "e").replace("í", "i").replace("ó", "o").replace("ú", "u")
+        .replace("ñ", "n")
+    )
+
+FLAUTA_COLS = {sabor: f"flauta_{slug(sabor)}" for sabor in SABORES_FLAUTA}
+AGUA_COLS = {sabor: f"agua_{slug(sabor)}" for sabor in SABORES_AGUA}
+REFRESCO_COLS = {sabor: f"refresco_{slug(sabor)}" for sabor in REFRESCOS.keys()}
+BOLI_COLS = {sabor: f"boli_{slug(sabor)}" for sabor in SABORES_BOLIS}
+
+NUMERIC_ANALYTICS_COLS = (
+    ["no_combos", "no_tortas", "no_chilaquiles", "no_cafes"]
+    + list(FLAUTA_COLS.values())
+    + list(AGUA_COLS.values())
+    + list(REFRESCO_COLS.values())
+    + list(BOLI_COLS.values())
+)
+
+DEFAULT_PRODUCTOS = [
+    {"producto_id": "agua", "nombre": "Agua", "categoria": "BEBIDAS", "precio": 25, "tipo": "agua", "icono": "🥤", "requiere_modificador": True, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "flauta", "nombre": "Flauta", "categoria": "FLAUTAS", "precio": 30, "tipo": "flauta_individual", "icono": "🌮", "requiere_modificador": True, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "pedido_flautas", "nombre": "Pedido de flautas", "categoria": "FLAUTAS", "precio": 30, "tipo": "pedido_flautas", "icono": "🌮🌮", "requiere_modificador": True, "precio_variable": True, "image_url": "", "activo": True},
+    {"producto_id": "combo", "nombre": "Combo", "categoria": "COMBOS", "precio": 70, "tipo": "combo", "icono": "🥤🌮", "requiere_modificador": True, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "chilaquiles_suizos", "nombre": "Chilaquiles suizos", "categoria": "COMIDA", "precio": 70, "tipo": "simple", "icono": "🍲", "requiere_modificador": False, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "torta_chilaquiles", "nombre": "Torta de chilaquiles", "categoria": "COMIDA", "precio": 65, "tipo": "simple", "icono": "🥖", "requiere_modificador": False, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "refresco", "nombre": "Refresco", "categoria": "BEBIDAS", "precio": 20, "tipo": "refresco", "icono": "🥫", "requiere_modificador": True, "precio_variable": True, "image_url": "", "activo": True},
+    {"producto_id": "bolis", "nombre": "Bolis", "categoria": "POSTRES", "precio": 18, "tipo": "bolis", "icono": "🍧", "requiere_modificador": True, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "cafe", "nombre": "Cafe", "categoria": "BEBIDAS", "precio": 20, "tipo": "simple", "icono": "☕", "requiere_modificador": False, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "galletas", "nombre": "Galletas", "categoria": "POSTRES", "precio": 12, "tipo": "simple", "icono": "🍪", "requiere_modificador": False, "precio_variable": False, "image_url": "", "activo": True},
+    {"producto_id": "paletas_arroz", "nombre": "Paletas de arroz", "categoria": "POSTRES", "precio": 14, "tipo": "simple", "icono": "🍚", "requiere_modificador": False, "precio_variable": False, "image_url": "", "activo": True},
+]
+
+
+
+DEFAULT_VARIANTS = [
+    {"product_id": "agua", "group_name": "Sabor", "group_type": "single", "required": True, "options": "Fresa, Maracuya con mango, Horchata, Pepino limon, Mango, Jamaica, Tamarindo"},
+    {"product_id": "bolis", "group_name": "Sabor", "group_type": "single", "required": True, "options": "Oreo, Fresa, Nutella, Cafe"},
+    {"product_id": "refresco", "group_name": "Sabor", "group_type": "single", "required": True, "options": "Agua Ciel, Naranjada, Sprite, Fanta, Coca Cola, Del Valle mango, Del Valle durazno"},
+    {"product_id": "flauta", "group_name": "Sabor", "group_type": "single", "required": True, "options": "Pollo, Papa con chorizo, Tinga, Cochinita pibil, Queso"},
+    {"product_id": "flauta", "group_name": "Presentacion", "group_type": "single", "required": True, "options": "Vaso, Charola"},
+    {"product_id": "flauta", "group_name": "Quitar", "group_type": "multi", "required": False, "options": "Sin lechuga, Sin queso, Sin crema, Sin salsa"},
+    {"product_id": "flauta", "group_name": "Salsa", "group_type": "single", "required": False, "options": "Salsa verde, Salsa roja"},
+    {"product_id": "pedido_flautas", "group_name": "Rellenos", "group_type": "multi", "required": True, "options": "Pollo, Papa con chorizo, Tinga, Cochinita pibil, Queso"},
+    {"product_id": "pedido_flautas", "group_name": "Presentacion", "group_type": "single", "required": True, "options": "Vaso, Charola"},
+    {"product_id": "pedido_flautas", "group_name": "Quitar", "group_type": "multi", "required": False, "options": "Sin lechuga, Sin queso, Sin crema, Sin salsa"},
+    {"product_id": "pedido_flautas", "group_name": "Salsa", "group_type": "single", "required": False, "options": "Salsa verde, Salsa roja"},
+    {"product_id": "combo", "group_name": "Sabor 1", "group_type": "single", "required": True, "options": "Pollo, Papa con chorizo, Tinga, Cochinita pibil, Queso"},
+    {"product_id": "combo", "group_name": "Sabor 2", "group_type": "single", "required": True, "options": "Pollo, Papa con chorizo, Tinga, Cochinita pibil, Queso"},
+    {"product_id": "combo", "group_name": "Bebida", "group_type": "single", "required": True, "options": "Agua de Fresa, Agua de Maracuya con mango, Agua de Horchata, Agua de Pepino limon, Agua de Mango, Agua de Jamaica, Agua de Tamarindo, Agua Ciel, Naranjada, Sprite, Fanta, Coca Cola, Del Valle mango, Del Valle durazno"},
+    {"product_id": "combo", "group_name": "Presentacion", "group_type": "single", "required": True, "options": "Vaso, Charola"},
+    {"product_id": "combo", "group_name": "Quitar", "group_type": "multi", "required": False, "options": "Sin lechuga, Sin queso, Sin crema, Sin salsa"},
+    {"product_id": "combo", "group_name": "Salsa", "group_type": "single", "required": False, "options": "Salsa verde, Salsa roja"},
+]
+
+DEFAULT_CATEGORIAS = ["ALL", "FLAUTAS", "COMBOS", "BEBIDAS", "COMIDA", "POSTRES"]
+ESTADOS_PEDIDO = ["Pendiente", "En preparacion", "Listo", "Entregado", "Cancelado"]
+
+# =========================
+# ESTADO
+# =========================
+
+if "cart" not in st.session_state:
+    st.session_state.cart = []
+
+if "selected_category" not in st.session_state:
+    st.session_state.selected_category = "ALL"
+
+if "last_ticket_cliente" not in st.session_state:
+    st.session_state.last_ticket_cliente = None
+
+if "last_ticket_cocina" not in st.session_state:
+    st.session_state.last_ticket_cocina = None
+
+if "order_counter" not in st.session_state:
+    if ORDERS_FILE.exists():
+        try:
+            existing = pd.read_csv(ORDERS_FILE)
+            st.session_state.order_counter = int(pd.to_numeric(existing["pedido_id"], errors="coerce").max()) + 1 if len(existing) else 1
+        except Exception:
+            st.session_state.order_counter = 1
+    else:
+        st.session_state.order_counter = 1
+
+if "config_selected_product_id" not in st.session_state:
+    st.session_state.config_selected_product_id = None
+
+# =========================
+# ESTILOS
+# =========================
+
+st.markdown("""
+<style>
+    :root {
+        --flaut-yellow: #FFC400;
+        --flaut-orange: #FF8A00;
+        --flaut-dark: #1F2937;
+        --flaut-gray: #4B5563;
+        --flaut-bg: #FFF7E6;
+    }
+
+    section[data-testid="stSidebar"] {
+        background: linear-gradient(180deg, #FFC400 0%, #FFE082 100%);
+    }
+
+    section[data-testid="stSidebar"] * {
+        color: #111827;
+    }
+
+    div.stButton > button[kind="primary"] {
+        background-color: #FF8A00;
+        border-color: #FF8A00;
+        color: white;
+        font-weight: 800;
+    }
+
+    div.stButton > button:hover {
+        border-color: #FF8A00;
+        color: #111827;
+    }
+
+    .block-container {padding-top: 1rem; padding-left: 1rem; padding-right: 1rem; max-width: 1500px;}
+    .topbar {display:flex; align-items:center; gap:14px; margin-bottom:8px;}
+    .menu-icon {font-size:2rem; color:#374151;}
+    .checkout-title {font-size:2rem; font-weight:900; color:#374151;}
+    .product-card {height:170px; border-radius:10px; overflow:hidden; background:#1F2937; border:1px solid #e5e7eb; box-shadow:0 1px 4px rgba(0,0,0,0.15); margin-bottom:6px;}
+    .product-image {height:92px; background:#f8fafc; display:flex; align-items:center; justify-content:center; font-size:3.1rem;}
+    .product-footer {background:#1F2937; color:white; padding:8px; height:78px;}
+    .product-name {font-size:1.05rem; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+    .product-price {font-size:1rem; font-weight:800; margin-top:2px;}
+    .cart-box {border:1px solid #e5e7eb; border-radius:12px; padding:12px; background:#ffffff;}
+    .cart-title {font-size:1.5rem; font-weight:900; color:#374151; margin-bottom:10px;}
+    .cart-item {border-bottom:1px solid #e5e7eb; padding:9px 0;}
+    .cart-item-title {font-weight:900; color:#111827;}
+    .cart-item-detail {font-size:0.86rem; color:#4b5563; line-height:1.25rem;}
+    .cart-total {font-size:2rem; font-weight:900; text-align:center; color:#111827; margin-top:16px; padding:14px; border:2px solid #30d4b0; border-radius:12px;}
+    .ticket-box {border:2px dashed #555; padding:16px; border-radius:10px; background:#fff; font-family:monospace; white-space:pre-wrap; color:#111;}
+    .modal-title {font-size:1.6rem; font-weight:900; color:#111827; margin-bottom:0.2rem;}
+    .modal-price {font-size:1.1rem; font-weight:800; color:#30b99c; margin-bottom:0.8rem;}
+    .section-title {font-size:1.7rem; font-weight:900; color:#111827; margin-top:0.5rem; margin-bottom:0.4rem;}
+    .admin-product-row {padding:10px 12px; border:1px solid #e5e7eb; border-radius:10px; margin-bottom:8px; background:#fff;}
+    .muted {color:#6b7280; font-size:0.9rem;}
+</style>
+""", unsafe_allow_html=True)
+
+
+# =========================
+# CONFIGURACION EDITABLE
+# =========================
+
+def normalize_bool(value):
+    if isinstance(value, bool):
+        return value
+    return str(value).strip().lower() in ["true", "1", "si", "sí", "yes", "activo"]
+
+def load_team_members():
+    if not TEAM_CONFIG_FILE.exists():
+        pd.DataFrame({"empleado": DEFAULT_EMPLEADOS, "activo": [True] * len(DEFAULT_EMPLEADOS)}).to_csv(TEAM_CONFIG_FILE, index=False, encoding="utf-8-sig")
+
+    df = pd.read_csv(TEAM_CONFIG_FILE)
+    if "empleado" not in df.columns:
+        df["empleado"] = DEFAULT_EMPLEADOS
+    if "activo" not in df.columns:
+        df["activo"] = True
+
+    df["empleado"] = df["empleado"].astype(str).str.strip()
+    df = df[df["empleado"] != ""].copy()
+    df["activo"] = df["activo"].apply(normalize_bool)
+
+    activos = df[df["activo"]]["empleado"].tolist()
+    if "Admin" not in activos:
+        activos = ["Admin"] + activos
+    return activos
+
+def load_products(include_inactive=False):
+    if not PRODUCTS_CONFIG_FILE.exists():
+        pd.DataFrame(DEFAULT_PRODUCTOS).to_csv(PRODUCTS_CONFIG_FILE, index=False, encoding="utf-8-sig")
+
+    df = pd.read_csv(PRODUCTS_CONFIG_FILE)
+
+    required = {
+        "producto_id": "",
+        "nombre": "",
+        "categoria": "GENERAL",
+        "precio": 0,
+        "tipo": "simple",
+        "icono": "🍽️",
+        "image_url": "",
+        "requiere_modificador": False,
+        "precio_variable": False,
+        "activo": True,
+    }
+
+    for col, default in required.items():
+        if col not in df.columns:
+            df[col] = default
+
+    df["producto_id"] = df["producto_id"].astype(str).str.strip()
+    df["nombre"] = df["nombre"].astype(str).str.strip()
+    df["categoria"] = df["categoria"].astype(str).str.strip().str.upper()
+    df["tipo"] = df["tipo"].astype(str).str.strip()
+    df["icono"] = df["icono"].astype(str)
+    if "image_url" not in df.columns:
+        df["image_url"] = ""
+    df["image_url"] = df["image_url"].fillna("").astype(str)
+    df["precio"] = pd.to_numeric(df["precio"], errors="coerce").fillna(0)
+    df["requiere_modificador"] = df["requiere_modificador"].apply(normalize_bool)
+    df["precio_variable"] = df["precio_variable"].apply(normalize_bool)
+    df["activo"] = df["activo"].apply(normalize_bool)
+
+    df = df[(df["producto_id"] != "") & (df["nombre"] != "")].copy()
+
+    if not include_inactive:
+        df = df[df["activo"]].copy()
+
+    return df.to_dict("records")
+
+def save_products_config(df):
+    df = df.copy()
+    if "producto_id" not in df.columns:
+        df["producto_id"] = df["nombre"].apply(slug)
+    df["producto_id"] = df["producto_id"].astype(str).str.strip()
+    df["nombre"] = df["nombre"].astype(str).str.strip()
+    df["categoria"] = df["categoria"].astype(str).str.strip().str.upper()
+    df["precio"] = pd.to_numeric(df["precio"], errors="coerce").fillna(0)
+    if "image_url" not in df.columns:
+        df["image_url"] = ""
+    df["image_url"] = df["image_url"].fillna("").astype(str)
+    df["activo"] = df["activo"].apply(normalize_bool)
+    df["requiere_modificador"] = df["requiere_modificador"].apply(normalize_bool)
+    df["precio_variable"] = df["precio_variable"].apply(normalize_bool)
+
+    df.loc[df["producto_id"] == "", "producto_id"] = df.loc[df["producto_id"] == "", "nombre"].apply(slug)
+    df = df.drop_duplicates(subset=["producto_id"], keep="first")
+    df.to_csv(PRODUCTS_CONFIG_FILE, index=False, encoding="utf-8-sig")
+
+def save_team_config(df):
+    df = df.copy()
+    if "empleado" not in df.columns:
+        df["empleado"] = ""
+    if "activo" not in df.columns:
+        df["activo"] = True
+    df["empleado"] = df["empleado"].astype(str).str.strip()
+    df = df[df["empleado"] != ""].copy()
+    df["activo"] = df["activo"].apply(normalize_bool)
+    if not (df["empleado"] == "Admin").any():
+        df = pd.concat([pd.DataFrame([{"empleado": "Admin", "activo": True}]), df], ignore_index=True)
+    df = df.drop_duplicates(subset=["empleado"], keep="first")
+    df.to_csv(TEAM_CONFIG_FILE, index=False, encoding="utf-8-sig")
+
+def get_categories():
+    products = load_products(include_inactive=False)
+    cats = sorted({p["categoria"] for p in products if p.get("categoria")})
+    preferred = [c for c in ["FLAUTAS", "COMBOS", "BEBIDAS", "COMIDA", "POSTRES"] if c in cats]
+    others = [c for c in cats if c not in preferred]
+    return ["ALL"] + preferred + others
+
+
+def create_default_variant_rows(product_id, product_type):
+    template_map = {
+        "agua": "agua",
+        "bolis": "bolis",
+        "refresco": "refresco",
+        "combo": "combo",
+        "flauta_individual": "flauta",
+        "pedido_flautas": "pedido_flautas",
+    }
+    template_id = template_map.get(str(product_type), str(product_id))
+    defaults = [r.copy() for r in DEFAULT_VARIANTS if r["product_id"] == template_id]
+    for r in defaults:
+        r["product_id"] = product_id
+    return defaults
+
+def ensure_variants_file():
+    if not PRODUCT_VARIANTS_FILE.exists():
+        pd.DataFrame(DEFAULT_VARIANTS).to_csv(PRODUCT_VARIANTS_FILE, index=False, encoding="utf-8-sig")
+
+def load_product_variants(product_id=None):
+    ensure_variants_file()
+    df = pd.read_csv(PRODUCT_VARIANTS_FILE)
+    required_cols = {"product_id": "", "group_name": "", "group_type": "single", "required": False, "options": ""}
+    for col, default in required_cols.items():
+        if col not in df.columns:
+            df[col] = default
+    df["required"] = df["required"].apply(normalize_bool)
+    df["group_type"] = df["group_type"].astype(str).fillna("single")
+    if product_id is not None:
+        return df[df["product_id"].astype(str) == str(product_id)].copy()
+    return df
+
+def save_product_variants(product_id, variant_df):
+    ensure_variants_file()
+    all_df = load_product_variants()
+    all_df = all_df[all_df["product_id"].astype(str) != str(product_id)].copy()
+    if variant_df is None or len(variant_df) == 0:
+        all_df.to_csv(PRODUCT_VARIANTS_FILE, index=False, encoding="utf-8-sig")
+        return
+    df = variant_df.copy()
+    if "product_id" not in df.columns:
+        df["product_id"] = product_id
+    df["product_id"] = str(product_id)
+    df["group_name"] = df["group_name"].fillna("").astype(str).str.strip()
+    df["group_type"] = df["group_type"].fillna("single").astype(str).str.strip()
+    df["required"] = df["required"].apply(normalize_bool)
+    df["options"] = df["options"].fillna("").astype(str)
+    df = df[df["group_name"] != ""].copy()
+    all_df = pd.concat([all_df, df], ignore_index=True)
+    all_df.to_csv(PRODUCT_VARIANTS_FILE, index=False, encoding="utf-8-sig")
+
+def get_variant_options(product_id, group_name, fallback=None):
+    df = load_product_variants(product_id)
+    row = df[df["group_name"].astype(str) == str(group_name)]
+    if row.empty:
+        return list(fallback) if fallback is not None else []
+    options_raw = str(row.iloc[0]["options"]).strip()
+    if not options_raw:
+        return list(fallback) if fallback is not None else []
+    return [x.strip() for x in options_raw.split(",") if str(x).strip()]
+
+def get_variant_count(product_id):
+    return len(load_product_variants(product_id))
+
+def upsert_product(product_data):
+    products = pd.DataFrame(load_products(include_inactive=True))
+    if products.empty:
+        products = pd.DataFrame(columns=["producto_id", "nombre", "categoria", "precio", "tipo", "icono", "image_url", "requiere_modificador", "precio_variable", "activo"])
+    pid = product_data["producto_id"]
+    if (products["producto_id"] == pid).any():
+        for k, v in product_data.items():
+            products.loc[products["producto_id"] == pid, k] = v
+    else:
+        products = pd.concat([products, pd.DataFrame([product_data])], ignore_index=True)
+    save_products_config(products)
+
+def delete_product(product_id):
+    products = pd.DataFrame(load_products(include_inactive=True))
+    products = products[products["producto_id"] != product_id].copy()
+    save_products_config(products)
+    save_product_variants(product_id, pd.DataFrame(columns=["product_id", "group_name", "group_type", "required", "options"]))
+
+
+# =========================
+# FUNCIONES
+# =========================
+
+def money(x):
+    return f"${float(x):,.2f}"
+
+def get_cart_total():
+    return sum(float(item["total"]) for item in st.session_state.cart)
+
+def get_product(product_name):
+    products = load_products(include_inactive=False)
+    return next(p for p in products if p["nombre"] == product_name)
+
+def summarize_modifiers(modifiers):
+    if not modifiers:
+        return ""
+    parts = []
+    for key, value in modifiers.items():
+        if key == "Flautas Cantidades":
+            continue
+        if value is None or value == "" or value == [] or value == {}:
+            continue
+        if isinstance(value, list):
+            parts.append(f"{key}: {', '.join(value)}")
+        elif isinstance(value, dict):
+            dict_text = ", ".join([f"{k}: {v}" for k, v in value.items() if v])
+            if dict_text:
+                parts.append(f"{key}: {dict_text}")
+        else:
+            parts.append(f"{key}: {value}")
+    return " | ".join(parts)
+
+def add_to_cart(product, modifiers=None, quantity=1, notes="", unit_price=None, total_override=None):
+    modifiers = modifiers or {}
+    price = unit_price if unit_price is not None else product["precio"]
+    total = total_override if total_override is not None else price * quantity
+    st.session_state.cart.append({
+        "id": str(uuid.uuid4()),
+        "producto_id": product.get("producto_id", slug(product["nombre"])),
+        "producto": product["nombre"],
+        "categoria": product["categoria"],
+        "tipo": product["tipo"],
+        "precio_unitario": price,
+        "cantidad": int(quantity),
+        "total": total,
+        "modificadores": modifiers,
+        "notas": notes
+    })
+
+def init_analytics_counts():
+    return {col: 0 for col in NUMERIC_ANALYTICS_COLS}
+
+def get_item_analytics_counts(item):
+    counts = init_analytics_counts()
+    product = item.get("producto", "")
+    product_id = item.get("producto_id", "")
+    tipo = item.get("tipo", "")
+    qty = int(item["cantidad"])
+    mods = item.get("modificadores", {}) or {}
+
+    if product_id == "combo" or tipo == "combo" or product == "Combo":
+        counts["no_combos"] += qty
+        for field in ["Sabor 1", "Sabor 2"]:
+            sabor = mods.get(field, "")
+            if sabor in FLAUTA_COLS:
+                counts[FLAUTA_COLS[sabor]] += qty
+        bebida = mods.get("Bebida", "")
+        if str(bebida).startswith("Agua de "):
+            sabor_agua = bebida.replace("Agua de ", "")
+            if sabor_agua in AGUA_COLS:
+                counts[AGUA_COLS[sabor_agua]] += qty
+        elif bebida in REFRESCO_COLS:
+            counts[REFRESCO_COLS[bebida]] += qty
+
+    elif product_id == "flauta" or tipo == "flauta_individual" or product == "Flauta":
+        sabor = mods.get("Sabor", "")
+        if sabor in FLAUTA_COLS:
+            counts[FLAUTA_COLS[sabor]] += qty
+
+    elif product_id == "pedido_flautas" or tipo == "pedido_flautas" or product == "Pedido de flautas":
+        flauta_counts = mods.get("Flautas Cantidades", {}) or {}
+        for sabor, cantidad in flauta_counts.items():
+            if sabor in FLAUTA_COLS:
+                counts[FLAUTA_COLS[sabor]] += int(cantidad)
+
+    elif product_id == "torta_chilaquiles" or product == "Torta de chilaquiles":
+        counts["no_tortas"] += qty
+
+    elif product_id == "chilaquiles_suizos" or product == "Chilaquiles suizos":
+        counts["no_chilaquiles"] += qty
+
+    elif product_id == "agua" or tipo == "agua" or product == "Agua":
+        sabor = mods.get("Sabor", "")
+        if sabor in AGUA_COLS:
+            counts[AGUA_COLS[sabor]] += qty
+
+    elif product_id == "refresco" or tipo == "refresco" or product == "Refresco":
+        sabor = mods.get("Sabor", "")
+        if sabor in REFRESCO_COLS:
+            counts[REFRESCO_COLS[sabor]] += qty
+
+    elif product_id == "bolis" or tipo == "bolis" or product == "Bolis":
+        sabor = mods.get("Sabor", "")
+        if sabor in BOLI_COLS:
+            counts[BOLI_COLS[sabor]] += qty
+
+    elif product_id == "cafe" or product == "Cafe":
+        counts["no_cafes"] += qty
+
+    return counts
+
+def build_ticket_cliente(order_id, customer_name, payment_method, order_type, cart, total, empleado):
+    now = datetime.now()
+    lines = [
+        "LA FLAUTERIA",
+        "Centro de Apan, Hidalgo",
+        "-" * 32,
+        f"Pedido: {order_id}",
+        f"Fecha: {now.strftime('%d/%m/%Y %H:%M')}",
+    ]
+    if customer_name:
+        lines.append(f"Cliente: {customer_name}")
+    if order_type:
+        lines.append(f"Tipo: {order_type}")
+    if empleado:
+        lines.append(f"Atendio: {empleado}")
+    lines.append("-" * 32)
+
+    for item in cart:
+        lines.append(f"{item['cantidad']} x {item['producto']}")
+        mod_summary = summarize_modifiers(item["modificadores"])
+        if mod_summary:
+            for chunk in mod_summary.split(" | "):
+                lines.append(f"  {chunk}")
+        if item["notas"]:
+            lines.append(f"  Nota: {item['notas']}")
+        lines.append(f"  {money(item['precio_unitario'])} c/u = {money(item['total'])}")
+        lines.append("")
+
+    lines.extend(["-" * 32, f"TOTAL: {money(total)}", f"Pago: {payment_method}", "-" * 32, "Gracias por tu compra!", "Te esperamos pronto"])
+    return "\n".join(lines)
+
+def build_ticket_cocina(order_id, customer_name, order_type, cart):
+    now = datetime.now()
+    lines = [
+        "TICKET COCINA",
+        "-" * 32,
+        f"Pedido: {order_id}",
+        f"Hora: {now.strftime('%H:%M')}",
+    ]
+    if customer_name:
+        lines.append(f"Cliente: {customer_name}")
+    if order_type:
+        lines.append(f"Tipo: {order_type}")
+    lines.append("-" * 32)
+
+    for item in cart:
+        lines.append(f"{item['cantidad']} x {item['producto']}")
+        mod_summary = summarize_modifiers(item["modificadores"])
+        if mod_summary:
+            for chunk in mod_summary.split(" | "):
+                lines.append(f"  {chunk}")
+        if item["notas"]:
+            lines.append(f"  Nota: {item['notas']}")
+        lines.append("")
+    return "\n".join(lines)
+
+def save_order(order_id, customer_name, payment_method, order_type, cart, total, empleado):
+    now = datetime.now()
+    rows = []
+    for item in cart:
+        mods = item["modificadores"]
+        analytics_counts = get_item_analytics_counts(item)
+        row = {
+            "fecha_hora": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "fecha": now.strftime("%Y-%m-%d"),
+            "hora": now.strftime("%H:%M:%S"),
+            "pedido_id": order_id,
+            "cliente": customer_name,
+            "empleado": empleado,
+            "tipo_pedido": order_type,
+            "estado": "Pendiente",
+            "cancelado": "No",
+            "motivo_cancelacion": "",
+            "cancelado_por": "",
+            "fecha_cancelacion": "",
+            "producto_id": item.get("producto_id", slug(item["producto"])),
+            "producto": item["producto"],
+            "categoria": item["categoria"],
+            "cantidad": item["cantidad"],
+            "precio_unitario": item["precio_unitario"],
+            "total_producto": item["total"],
+            "metodo_pago": payment_method,
+            "total_pedido": total,
+            "modificadores": summarize_modifiers(mods),
+            "sabor_1": mods.get("Sabor 1", ""),
+            "sabor_2": mods.get("Sabor 2", ""),
+            "bebida": mods.get("Bebida", ""),
+            "sabor": mods.get("Sabor", ""),
+            "presentacion": mods.get("Presentacion", ""),
+            "salsa": mods.get("Salsa", ""),
+            "quitar": ", ".join(mods.get("Quitar", [])) if isinstance(mods.get("Quitar", []), list) else "",
+            "persona_flautas": mods.get("Persona", ""),
+            "detalle_flautas": mods.get("Flautas", ""),
+            "notas": item["notas"],
+        }
+        row.update(analytics_counts)
+        rows.append(row)
+
+    df_new = pd.DataFrame(rows)
+    if ORDERS_FILE.exists():
+        df_old = pd.read_csv(ORDERS_FILE)
+        df = pd.concat([df_old, df_new], ignore_index=True)
+    else:
+        df = df_new
+    df.to_csv(ORDERS_FILE, index=False, encoding="utf-8-sig")
+
+def load_orders(include_cancelled=True):
+    if not ORDERS_FILE.exists():
+        return pd.DataFrame()
+    df = pd.read_csv(ORDERS_FILE)
+    if df.empty:
+        return df
+
+    required_cols = [
+        "fecha_hora", "fecha", "hora", "pedido_id", "cliente", "empleado", "tipo_pedido", "estado",
+        "cancelado", "motivo_cancelacion", "cancelado_por", "fecha_cancelacion", "producto_id", "producto",
+        "categoria", "cantidad", "precio_unitario", "total_producto", "metodo_pago",
+        "total_pedido", "modificadores", "sabor_1", "sabor_2", "bebida", "sabor",
+        "presentacion", "salsa", "quitar", "persona_flautas", "detalle_flautas", "notas"
+    ] + NUMERIC_ANALYTICS_COLS
+
+    for col in required_cols:
+        if col not in df.columns:
+            if col == "estado":
+                df[col] = "Pendiente"
+            elif col == "cancelado":
+                df[col] = "No"
+            elif col in NUMERIC_ANALYTICS_COLS:
+                df[col] = 0
+            else:
+                df[col] = ""
+
+    df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce").dt.date
+    df["fecha_hora"] = pd.to_datetime(df["fecha_hora"], errors="coerce")
+    for col in ["cantidad", "precio_unitario", "total_producto", "total_pedido"] + NUMERIC_ANALYTICS_COLS:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+
+    # Compatibilidad con ventas anteriores
+    for idx, row in df.iterrows():
+        if sum(float(row.get(col, 0)) for col in NUMERIC_ANALYTICS_COLS) == 0 and row.get("cancelado", "No") != "Si":
+            fake_item = {
+                "producto_id": row.get("producto_id", ""),
+                "producto": row.get("producto", ""),
+                "tipo": "",
+                "cantidad": int(row.get("cantidad", 0)),
+                "modificadores": {
+                    "Sabor 1": row.get("sabor_1", ""),
+                    "Sabor 2": row.get("sabor_2", ""),
+                    "Bebida": row.get("bebida", ""),
+                    "Sabor": row.get("sabor", ""),
+                }
+            }
+            counts = get_item_analytics_counts(fake_item)
+            for col, val in counts.items():
+                df.at[idx, col] = val
+
+    if not include_cancelled:
+        df = df[df["cancelado"].astype(str) != "Si"].copy()
+
+    return df
+
+def save_orders_df(df):
+    df_out = df.copy()
+    if "fecha" in df_out.columns:
+        df_out["fecha"] = df_out["fecha"].astype(str)
+    if "fecha_hora" in df_out.columns:
+        df_out["fecha_hora"] = df_out["fecha_hora"].astype(str)
+    df_out.to_csv(ORDERS_FILE, index=False, encoding="utf-8-sig")
+
+def cancel_order(pedido_id, motivo, empleado):
+    df = load_orders(include_cancelled=True)
+    if df.empty:
+        return False
+    mask = df["pedido_id"].astype(str) == str(pedido_id)
+    if not mask.any():
+        return False
+    df.loc[mask, "estado"] = "Cancelado"
+    df.loc[mask, "cancelado"] = "Si"
+    df.loc[mask, "motivo_cancelacion"] = motivo
+    df.loc[mask, "cancelado_por"] = empleado
+    df.loc[mask, "fecha_cancelacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    save_orders_df(df)
+    return True
+
+def update_order_status(pedido_id, estado):
+    df = load_orders(include_cancelled=True)
+    if df.empty:
+        return False
+    mask = df["pedido_id"].astype(str) == str(pedido_id)
+    if not mask.any():
+        return False
+    df.loc[mask, "estado"] = estado
+    if estado == "Cancelado":
+        df.loc[mask, "cancelado"] = "Si"
+    save_orders_df(df)
+    return True
+
+def load_expenses():
+    cols = ["fecha_hora", "fecha", "concepto", "monto", "tipo", "empleado", "nota"]
+    if not EXPENSES_FILE.exists():
+        return pd.DataFrame(columns=cols)
+    df = pd.read_csv(EXPENSES_FILE)
+    for col in cols:
+        if col not in df.columns:
+            df[col] = ""
+    df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce").dt.date
+    df["monto"] = pd.to_numeric(df["monto"], errors="coerce").fillna(0)
+    return df
+
+def add_expense(fecha_value, concepto, monto, tipo, empleado, nota):
+    df = load_expenses()
+    row = {
+        "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "fecha": fecha_value.strftime("%Y-%m-%d"),
+        "concepto": concepto,
+        "monto": float(monto),
+        "tipo": tipo,
+        "empleado": empleado,
+        "nota": nota,
+    }
+    df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    df.to_csv(EXPENSES_FILE, index=False, encoding="utf-8-sig")
+
+def load_cash_cuts():
+    cols = ["fecha_corte", "fecha_hora", "empleado", "dinero_inicial", "venta_total", "venta_efectivo",
+            "venta_transferencia", "venta_tarjeta", "gastos_caja", "efectivo_esperado",
+            "efectivo_contado", "sobrante_faltante", "nota"]
+    if not CASH_CUTS_FILE.exists():
+        return pd.DataFrame(columns=cols)
+    df = pd.read_csv(CASH_CUTS_FILE)
+    for col in cols:
+        if col not in df.columns:
+            df[col] = ""
+    for col in ["dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia", "venta_tarjeta",
+                "gastos_caja", "efectivo_esperado", "efectivo_contado", "sobrante_faltante"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+    return df
+
+def add_cash_cut(row):
+    df = load_cash_cuts()
+    df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
+
+def load_waste():
+    cols = ["fecha_hora", "fecha", "tipo", "producto", "cantidad", "unidad", "empleado", "nota"]
+    if not WASTE_FILE.exists():
+        return pd.DataFrame(columns=cols)
+    df = pd.read_csv(WASTE_FILE)
+    for col in cols:
+        if col not in df.columns:
+            df[col] = ""
+    df["fecha"] = pd.to_datetime(df["fecha"], errors="coerce").dt.date
+    df["cantidad"] = pd.to_numeric(df["cantidad"], errors="coerce").fillna(0)
+    return df
+
+def add_waste(fecha_value, tipo, producto, cantidad, unidad, empleado, nota):
+    df = load_waste()
+    row = {
+        "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "fecha": fecha_value.strftime("%Y-%m-%d"),
+        "tipo": tipo,
+        "producto": producto,
+        "cantidad": float(cantidad),
+        "unidad": unidad,
+        "empleado": empleado,
+        "nota": nota,
+    }
+    df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    df.to_csv(WASTE_FILE, index=False, encoding="utf-8-sig")
+
+def get_period_dates(filter_option):
+    today = date.today()
+    if filter_option == "Hoy":
+        return today, today
+    if filter_option == "Esta semana":
+        return today - timedelta(days=today.weekday()), today
+    if filter_option == "Este mes":
+        return today.replace(day=1), today
+    return today, today
+
+def filter_orders_by_date(df, start_date, end_date):
+    if df.empty:
+        return df
+    return df[(df["fecha"] >= start_date) & (df["fecha"] <= end_date)].copy()
+
+def make_order_level_table(df):
+    if df.empty:
+        return pd.DataFrame()
+
+    rows = []
+    for pedido_id, g in df.groupby("pedido_id"):
+        g_sorted = g.sort_values("fecha_hora")
+        first = g_sorted.iloc[0]
+
+        no_combos = int(g["no_combos"].sum())
+        no_flautas = int(sum(g[col].sum() for col in FLAUTA_COLS.values()))
+        no_tortas = int(g["no_tortas"].sum())
+        no_chilaquiles = int(g["no_chilaquiles"].sum())
+        no_aguas = int(sum(g[col].sum() for col in AGUA_COLS.values()))
+        no_refrescos = int(sum(g[col].sum() for col in REFRESCO_COLS.values()))
+        no_bolis = int(sum(g[col].sum() for col in BOLI_COLS.values()))
+
+        rows.append({
+            "pedido_id": int(pedido_id),
+            "hora": first["fecha_hora"].strftime("%H:%M:%S") if pd.notna(first["fecha_hora"]) else "",
+            "estado": first["estado"],
+            "monto": float(g["total_pedido"].max()),
+            "no_items": int(g["cantidad"].sum()),
+            "tipo_pago": first["metodo_pago"],
+            "empleado": first["empleado"],
+            "cancelado_por": first.get("cancelado_por", "") if str(first.get("cancelado", "No")) == "Si" else "",
+            "hora_cancelacion": first.get("fecha_cancelacion", "") if str(first.get("cancelado", "No")) == "Si" else "",
+            "no_combos": no_combos,
+            "no_flautas": no_flautas,
+            "no_tortas": no_tortas,
+            "no_chilaquiles": no_chilaquiles,
+            "no_aguas": no_aguas,
+            "no_refrescos": no_refrescos,
+            "no_bolis": no_bolis,
+        })
+
+    return pd.DataFrame(rows).sort_values("pedido_id", ascending=False)
+
+def make_daily_summary(df):
+    if df.empty:
+        return pd.DataFrame()
+
+    rows = []
+    for fecha, g in df.groupby("fecha"):
+        row = {
+            "fecha": fecha.strftime("%Y-%m-%d") if hasattr(fecha, "strftime") else str(fecha),
+            "no_combos": int(g["no_combos"].sum()),
+            "no_tortas": int(g["no_tortas"].sum()),
+            "no_chilaquiles": int(g["no_chilaquiles"].sum()),
+            "no_cafes": int(g["no_cafes"].sum()),
+        }
+        for sabor, col in FLAUTA_COLS.items():
+            row[f"flautas_{slug(sabor)}"] = int(g[col].sum())
+        for sabor, col in AGUA_COLS.items():
+            row[f"aguas_{slug(sabor)}"] = int(g[col].sum())
+        for sabor, col in REFRESCO_COLS.items():
+            row[f"refrescos_{slug(sabor)}"] = int(g[col].sum())
+        for sabor, col in BOLI_COLS.items():
+            row[f"bolis_{slug(sabor)}"] = int(g[col].sum())
+        rows.append(row)
+
+    return pd.DataFrame(rows).sort_values("fecha")
+
+
+def cash_cut_exists(fecha_corte):
+    cortes = load_cash_cuts()
+    if cortes.empty:
+        return False
+    return (cortes["fecha_corte"].astype(str) == fecha_corte.strftime("%Y-%m-%d")).any()
+
+def load_requisitions():
+    cols = ["fecha_hora", "fecha_requisicion", "fecha_para_compra", "empleado", "descripcion", "gramaje", "medida", "nota"]
+    if not REQUISITIONS_FILE.exists():
+        return pd.DataFrame(columns=cols)
+    df = pd.read_csv(REQUISITIONS_FILE)
+    for col in cols:
+        if col not in df.columns:
+            df[col] = ""
+    df["fecha_requisicion"] = pd.to_datetime(df["fecha_requisicion"], errors="coerce").dt.date
+    df["fecha_para_compra"] = pd.to_datetime(df["fecha_para_compra"], errors="coerce").dt.date
+    df["medida"] = pd.to_numeric(df["medida"], errors="coerce").fillna(0)
+    return df
+
+def save_requisition_rows(rows):
+    df_old = load_requisitions()
+    df_new = pd.DataFrame(rows)
+    df = pd.concat([df_old, df_new], ignore_index=True)
+    df.to_csv(REQUISITIONS_FILE, index=False, encoding="utf-8-sig")
+
+# =========================
+# COMPRAS DE PROVEEDORES & GOOGLE SHEETS
+# =========================
+
+PROVEEDORES_COMPRAS = [
+    "Torres",
+    "3B",
+    "Java",
+    "Pollería",
+    "Carnicería",
+    "HR Foods",
+    "Otro",
+]
+
+UNIDADES_MEDIDA_COMPRAS = [
+    "kg",
+    "pieza",
+    "litro",
+    "gramo",
+    "mililitro",
+    "paquete",
+    "caja",
+    "bolsa",
+    "bulto",
+    "rollo",
+    "garrafon",
+    "charola",
+    "otro",
+]
+
+DEFAULT_PURCHASE_CATALOG = [
+    {"producto": "Pechuga de pollo", "unidad_default": "kg", "proveedor_sugerido": "Pollería", "activo": True},
+    {"producto": "Papa", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Chorizo", "unidad_default": "kg", "proveedor_sugerido": "Carnicería", "activo": True},
+    {"producto": "Carne de puerco", "unidad_default": "kg", "proveedor_sugerido": "Carnicería", "activo": True},
+    {"producto": "Longaniza", "unidad_default": "kg", "proveedor_sugerido": "Carnicería", "activo": True},
+    {"producto": "Queso Oaxaca", "unidad_default": "kg", "proveedor_sugerido": "HR Foods", "activo": True},
+    {"producto": "Queso manchego", "unidad_default": "kg", "proveedor_sugerido": "HR Foods", "activo": True},
+    {"producto": "Crema", "unidad_default": "litro", "proveedor_sugerido": "HR Foods", "activo": True},
+    {"producto": "Lechuga", "unidad_default": "pieza", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Cebolla", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Tomate / jitomate", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Tomatillo", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Chile", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Tortilla para flauta", "unidad_default": "kg", "proveedor_sugerido": "Otro", "activo": True},
+    {"producto": "Bolillo", "unidad_default": "pieza", "proveedor_sugerido": "Otro", "activo": True},
+    {"producto": "Manteca", "unidad_default": "kg", "proveedor_sugerido": "HR Foods", "activo": True},
+    {"producto": "Aceite", "unidad_default": "litro", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Mango", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Fresa", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Pepino", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Limon", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Jamaica", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Tamarindo", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Horchata / concentrado", "unidad_default": "litro", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Azucar", "unidad_default": "kg", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Hielo", "unidad_default": "bolsa", "proveedor_sugerido": "Otro", "activo": True},
+    {"producto": "Coca Cola", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Fanta", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Sprite", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Naranjada", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Del Valle mango", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Del Valle durazno", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Agua Ciel", "unidad_default": "pieza", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Cafe", "unidad_default": "kg", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Servilletas", "unidad_default": "paquete", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Vasos desechables", "unidad_default": "paquete", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Charolas", "unidad_default": "paquete", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Bolsas", "unidad_default": "paquete", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Papel aluminio / film", "unidad_default": "rollo", "proveedor_sugerido": "Java", "activo": True},
+    {"producto": "Cloro / limpiador", "unidad_default": "litro", "proveedor_sugerido": "3B", "activo": True},
+    {"producto": "Jabon trastes", "unidad_default": "litro", "proveedor_sugerido": "3B", "activo": True},
+]
+
+PURCHASE_COLUMNS = [
+    "compra_id",
+    "fecha_compra",
+    "fecha_hora_registro",
+    "proveedor",
+    "proveedor_detalle",
+    "producto",
+    "unidad_medida",
+    "cantidad",
+    "precio_total",
+    "costo_unitario",
+    "empleado",
+    "nota",
+    "sincronizado_gsheets",
+]
+
+def load_purchase_catalog(include_inactive=False):
+    cols = ["producto", "unidad_default", "proveedor_sugerido", "activo"]
+    if not PURCHASE_CATALOG_FILE.exists():
+        df = pd.DataFrame(DEFAULT_PURCHASE_CATALOG)
+        df.to_csv(PURCHASE_CATALOG_FILE, index=False, encoding="utf-8-sig")
+    else:
+        df = pd.read_csv(PURCHASE_CATALOG_FILE)
+        for c in cols:
+            if c not in df.columns:
+                df[c] = True if c == "activo" else ""
+        df["activo"] = df["activo"].apply(normalize_bool)
+        df["producto"] = df["producto"].astype(str).str.strip()
+        df = df[df["producto"] != ""].drop_duplicates(subset=["producto"], keep="first")
+    if not include_inactive:
+        df = df[df["activo"]].copy()
+    return df.sort_values("producto", key=lambda s: s.str.lower()).reset_index(drop=True)
+
+def save_purchase_catalog(df):
+    cols = ["producto", "unidad_default", "proveedor_sugerido", "activo"]
+    clean = df.copy()
+    for c in cols:
+        if c not in clean.columns:
+            clean[c] = True if c == "activo" else ""
+    clean["producto"] = clean["producto"].astype(str).str.strip()
+    clean = clean[clean["producto"] != ""].drop_duplicates(subset=["producto"], keep="first")
+    clean["activo"] = clean["activo"].apply(normalize_bool)
+    clean[cols].to_csv(PURCHASE_CATALOG_FILE, index=False, encoding="utf-8-sig")
+
+def add_item_to_purchase_catalog(producto, unidad_default="kg", proveedor_sugerido="Otro"):
+    producto_clean = str(producto).strip()
+    if not producto_clean:
+        return
+    df = load_purchase_catalog(include_inactive=True)
+    exists_mask = df["producto"].str.lower() == producto_clean.lower()
+    if exists_mask.any():
+        df.loc[exists_mask, "activo"] = True
+        if unidad_default:
+            df.loc[exists_mask, "unidad_default"] = unidad_default
+    else:
+        new_row = pd.DataFrame([{
+            "producto": producto_clean,
+            "unidad_default": unidad_default or "kg",
+            "proveedor_sugerido": proveedor_sugerido or "Otro",
+            "activo": True,
+        }])
+        df = pd.concat([df, new_row], ignore_index=True)
+    save_purchase_catalog(df)
+
+def load_gsheets_config():
+    import json
+    default_cfg = {
+        "enabled": False,
+        "sheet_id_or_url": "",
+        "worksheet_name": "Compras_Proveedores",
+    }
+    if not GSHEETS_CONFIG_FILE.exists():
+        return default_cfg
+    try:
+        with open(GSHEETS_CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        default_cfg.update(data)
+    except Exception:
+        pass
+    return default_cfg
+
+def save_gsheets_config(cfg):
+    import json
+    with open(GSHEETS_CONFIG_FILE, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2, ensure_ascii=False)
+
+def get_gsheets_worksheet():
+    cfg = load_gsheets_config()
+    if not cfg.get("enabled") or not cfg.get("sheet_id_or_url", "").strip():
+        return None, "Google Sheets no esta activado en la configuracion."
+    if not GSHEETS_CREDS_FILE.exists():
+        return None, "Falta el archivo data/google_service_account.json."
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+    except ImportError:
+        return None, "Faltan librerias gspread / google-auth (ejecuta el .bat actualizado)."
+
+    try:
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = Credentials.from_service_account_file(str(GSHEETS_CREDS_FILE), scopes=scopes)
+        client = gspread.authorize(creds)
+        target = cfg["sheet_id_or_url"].strip()
+        if target.startswith("http://") or target.startswith("https://"):
+            sh = client.open_by_url(target)
+        else:
+            sh = client.open_by_key(target)
+
+        ws_name = cfg.get("worksheet_name", "Compras_Proveedores").strip() or "Compras_Proveedores"
+        try:
+            ws = sh.worksheet(ws_name)
+        except gspread.WorksheetNotFound:
+            ws = sh.add_worksheet(title=ws_name, rows=2000, cols=len(PURCHASE_COLUMNS))
+
+        existing_header = ws.row_values(1)
+        if existing_header != PURCHASE_COLUMNS:
+            if not existing_header:
+                ws.append_row(PURCHASE_COLUMNS, value_input_option="USER_ENTERED")
+            else:
+                ws.update("A1", [PURCHASE_COLUMNS])
+        return ws, None
+    except Exception as e:
+        return None, f"Error conectando a Google Sheets: {e}"
+
+def append_purchase_to_gsheets(row_dict):
+    ws, err = get_gsheets_worksheet()
+    if ws is None:
+        return False, err
+    try:
+        values = [
+            row_dict.get("compra_id", ""),
+            row_dict.get("fecha_compra", ""),
+            row_dict.get("fecha_hora_registro", ""),
+            row_dict.get("proveedor", ""),
+            row_dict.get("proveedor_detalle", ""),
+            row_dict.get("producto", ""),
+            row_dict.get("unidad_medida", ""),
+            float(row_dict.get("cantidad", 0)),
+            float(row_dict.get("precio_total", 0)),
+            float(row_dict.get("costo_unitario", 0)),
+            row_dict.get("empleado", ""),
+            row_dict.get("nota", ""),
+            "Si",
+        ]
+        ws.append_row(values, value_input_option="USER_ENTERED")
+        return True, "Guardado en Google Sheets"
+    except Exception as e:
+        return False, f"Error escribiendo fila en Google Sheets: {e}"
+
+def sync_pending_purchases_to_gsheets():
+    df = load_purchases()
+    if df.empty:
+        return 0, "No hay compras registradas."
+    pending_mask = df["sincronizado_gsheets"].astype(str).str.lower() != "si"
+    pending_df = df[pending_mask]
+    if pending_df.empty:
+        return 0, "Todas las compras ya estan sincronizadas."
+    ws, err = get_gsheets_worksheet()
+    if ws is None:
+        return 0, err
+    synced_count = 0
+    for idx in pending_df.index:
+        row_dict = df.loc[idx].to_dict()
+        row_dict["fecha_compra"] = str(row_dict["fecha_compra"])
+        ok, msg = append_purchase_to_gsheets(row_dict)
+        if ok:
+            df.at[idx, "sincronizado_gsheets"] = "Si"
+            synced_count += 1
+        else:
+            df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+            return synced_count, msg
+    df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    return synced_count, f"Se sincronizaron {synced_count} compras a Google Sheets."
+
+def load_purchases():
+    if not PURCHASES_FILE.exists():
+        return pd.DataFrame(columns=PURCHASE_COLUMNS)
+    df = pd.read_csv(PURCHASES_FILE)
+    for col in PURCHASE_COLUMNS:
+        if col not in df.columns:
+            df[col] = ""
+    df["fecha_compra"] = pd.to_datetime(df["fecha_compra"], errors="coerce").dt.date
+    for num_col in ["cantidad", "precio_total", "costo_unitario"]:
+        df[num_col] = pd.to_numeric(df[num_col], errors="coerce").fillna(0.0)
+    return df
+
+def add_purchase(fecha_compra, proveedor, proveedor_detalle, producto, unidad_medida, cantidad, precio_total, empleado, nota=""):
+    df = load_purchases()
+    cantidad_f = float(cantidad)
+    precio_total_f = float(precio_total)
+    costo_unitario_f = round(precio_total_f / cantidad_f, 4) if cantidad_f > 0 else 0.0
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    compra_id = f"CMP-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
+
+    row = {
+        "compra_id": compra_id,
+        "fecha_compra": fecha_compra.strftime("%Y-%m-%d"),
+        "fecha_hora_registro": now_str,
+        "proveedor": proveedor,
+        "proveedor_detalle": proveedor_detalle.strip() if proveedor == "Otro" else proveedor,
+        "producto": producto.strip(),
+        "unidad_medida": unidad_medida.strip(),
+        "cantidad": cantidad_f,
+        "precio_total": precio_total_f,
+        "costo_unitario": costo_unitario_f,
+        "empleado": empleado,
+        "nota": nota.strip(),
+        "sincronizado_gsheets": "No",
+    }
+
+    gs_ok, gs_msg = append_purchase_to_gsheets(row)
+    if gs_ok:
+        row["sincronizado_gsheets"] = "Si"
+
+    df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+    df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    return row, gs_ok, gs_msg
+
+def get_order_items_for_edit(pedido_id):
+    df = load_orders(include_cancelled=True)
+    if df.empty:
+        return pd.DataFrame()
+    return df[df["pedido_id"].astype(str) == str(pedido_id)].copy()
+
+
+
+def render_generic_product_modifiers(product):
+    """Render configurable variants for any product type not handled by special logic."""
+    modifiers = {}
+    variant_df = load_product_variants(product.get("producto_id", ""))
+    if variant_df.empty:
+        return modifiers
+
+    for _, row in variant_df.iterrows():
+        group_name = str(row.get("group_name", "")).strip()
+        group_type = str(row.get("group_type", "single")).strip()
+        options_raw = str(row.get("options", "")).strip()
+        options = [x.strip() for x in options_raw.split(",") if x.strip()]
+
+        if not group_name or not options:
+            continue
+
+        if group_type == "multi":
+            modifiers[group_name] = st.multiselect(group_name, options, key=f"mod_{product.get('producto_id')}_{group_name}")
+        else:
+            modifiers[group_name] = st.selectbox(group_name, options, key=f"mod_{product.get('producto_id')}_{group_name}")
+
+    return modifiers
+
+
+# =========================
+# DIALOGOS
+# =========================
+
+@st.dialog("Opciones del producto")
+def open_modifier_dialog(product_name):
+    product = get_product(product_name)
+    st.markdown(f'<div class="modal-title">{product["nombre"]}</div>', unsafe_allow_html=True)
+
+    if product["tipo"] != "pedido_flautas":
+        st.markdown(f'<div class="modal-price">{money(product["precio"])}</div>', unsafe_allow_html=True)
+
+    quantity = 1
+    modifiers = {}
+    unit_price = product["precio"]
+    total_override = None
+
+    if product["tipo"] == "combo":
+        quantity = st.number_input("Cantidad", min_value=1, max_value=20, value=1, step=1)
+        sabores_1 = get_variant_options(product.get("producto_id", "combo"), "Sabor 1", SABORES_FLAUTA)
+        sabores_2 = get_variant_options(product.get("producto_id", "combo"), "Sabor 2", SABORES_FLAUTA)
+        bebidas_combo = get_variant_options(product.get("producto_id", "combo"), "Bebida", BEBIDAS_COMBO)
+        presentaciones = get_variant_options(product.get("producto_id", "combo"), "Presentacion", PRESENTACION)
+        quitar_opts = get_variant_options(product.get("producto_id", "combo"), "Quitar", QUITAR_OPCIONES)
+        salsa_opts = get_variant_options(product.get("producto_id", "combo"), "Salsa", SALSAS)
+        st.subheader("Sabores de flautas")
+        c1, c2 = st.columns(2)
+        with c1:
+            modifiers["Sabor 1"] = st.selectbox("Flauta 1", sabores_1)
+        with c2:
+            modifiers["Sabor 2"] = st.selectbox("Flauta 2", sabores_2)
+        modifiers["Bebida"] = st.selectbox("Bebida del combo", bebidas_combo)
+        modifiers["Presentacion"] = st.radio("Presentacion", presentaciones, horizontal=True)
+        modifiers["Quitar"] = st.multiselect("Quitar opcional", quitar_opts)
+        modifiers["Salsa"] = st.radio("Salsa", salsa_opts if salsa_opts else [""], horizontal=True)
+
+    elif product["tipo"] == "flauta_individual":
+        quantity = st.number_input("Cantidad", min_value=1, max_value=20, value=1, step=1)
+        sabores = get_variant_options(product.get("producto_id", "flauta"), "Sabor", SABORES_FLAUTA)
+        presentaciones = get_variant_options(product.get("producto_id", "flauta"), "Presentacion", PRESENTACION)
+        quitar_opts = get_variant_options(product.get("producto_id", "flauta"), "Quitar", QUITAR_OPCIONES)
+        salsa_opts = get_variant_options(product.get("producto_id", "flauta"), "Salsa", SALSAS)
+        modifiers["Sabor"] = st.selectbox("Sabor", sabores)
+        modifiers["Presentacion"] = st.radio("Presentacion", presentaciones, horizontal=True)
+        modifiers["Quitar"] = st.multiselect("Quitar opcional", quitar_opts)
+        modifiers["Salsa"] = st.radio("Salsa", salsa_opts if salsa_opts else [""], horizontal=True)
+
+    elif product["tipo"] == "pedido_flautas":
+        st.markdown('<div class="modal-price">$30 por flauta</div>', unsafe_allow_html=True)
+        modifiers["Persona"] = st.text_input("Nombre o referencia de la persona", placeholder="Ej. Juan, Mesa 2, Cliente 1")
+        st.caption("Usa esto cuando varias flautas deben ir en el mismo vaso o charola.")
+        flauta_counts = {}
+        st.subheader("Flautas en el mismo pedido")
+        cols = st.columns(2)
+        rellenos = get_variant_options(product.get("producto_id", "pedido_flautas"), "Rellenos", SABORES_FLAUTA)
+        for i, sabor in enumerate(rellenos):
+            with cols[i % 2]:
+                qty_sabor = st.number_input(sabor, min_value=0, max_value=20, value=0, step=1, key=f"pedido_flautas_{sabor}")
+                if qty_sabor > 0:
+                    flauta_counts[sabor] = int(qty_sabor)
+        total_flautas = sum(flauta_counts.values())
+        quantity = total_flautas
+        unit_price = 30
+        total_override = total_flautas * 30
+        modifiers["Flautas Cantidades"] = flauta_counts
+        modifiers["Flautas"] = ", ".join([f"{sabor}: {qty}" for sabor, qty in flauta_counts.items()])
+        presentaciones = get_variant_options(product.get("producto_id", "pedido_flautas"), "Presentacion", PRESENTACION)
+        quitar_opts = get_variant_options(product.get("producto_id", "pedido_flautas"), "Quitar", QUITAR_OPCIONES)
+        salsa_opts = get_variant_options(product.get("producto_id", "pedido_flautas"), "Salsa", SALSAS)
+        modifiers["Presentacion"] = st.radio("Presentacion", presentaciones, horizontal=True)
+        modifiers["Quitar"] = st.multiselect("Quitar opcional", quitar_opts)
+        modifiers["Salsa"] = st.radio("Salsa", salsa_opts if salsa_opts else [""], horizontal=True)
+        st.info(f"Total flautas: {total_flautas} | Total: {money(total_override)}")
+
+    elif product["tipo"] == "agua":
+        quantity = st.number_input("Cantidad", min_value=1, max_value=20, value=1, step=1)
+        modifiers["Sabor"] = st.selectbox("Sabor de agua", get_variant_options(product.get("producto_id", "agua"), "Sabor", SABORES_AGUA))
+
+    elif product["tipo"] == "refresco":
+        quantity = st.number_input("Cantidad", min_value=1, max_value=20, value=1, step=1)
+        refresco_options = get_variant_options(product.get("producto_id", "refresco"), "Sabor", list(REFRESCOS.keys()))
+        sabor_refresco = st.selectbox("Refresco", refresco_options)
+        modifiers["Sabor"] = sabor_refresco
+        unit_price = REFRESCOS.get(sabor_refresco, product["precio"])
+        st.info(f"Precio de {sabor_refresco}: {money(unit_price)}")
+
+    elif product["tipo"] == "bolis":
+        quantity = st.number_input("Cantidad", min_value=1, max_value=20, value=1, step=1)
+        modifiers["Sabor"] = st.selectbox("Sabor de boli", get_variant_options(product.get("producto_id", "bolis"), "Sabor", SABORES_BOLIS))
+
+    else:
+        quantity = st.number_input("Cantidad", min_value=1, max_value=20, value=1, step=1)
+        modifiers.update(render_generic_product_modifiers(product))
+
+    notes = st.text_input("Nota opcional", placeholder="Ej. poca salsa, entregar primero, etc.")
+
+    c_add, c_cancel = st.columns(2)
+    with c_add:
+        disabled = product["tipo"] == "pedido_flautas" and quantity == 0
+        if st.button("Agregar al pedido", width="stretch", type="primary", disabled=disabled):
+            add_to_cart(product, modifiers=modifiers, quantity=quantity, notes=notes, unit_price=unit_price, total_override=total_override)
+            st.rerun()
+    with c_cancel:
+        if st.button("Cancelar", width="stretch"):
+            st.rerun()
+
+
+@st.dialog("Modificar pedido")
+def open_edit_order_dialog(pedido_id, empleado):
+    df = load_orders(include_cancelled=True)
+    if df.empty:
+        st.info("No hay datos.")
+        return
+
+    mask = df["pedido_id"].astype(str) == str(pedido_id)
+    detail = df[mask].copy()
+    if detail.empty:
+        st.warning("No encontre ese pedido.")
+        return
+
+    first = detail.iloc[0]
+    st.subheader(f"Pedido #{pedido_id}")
+    st.caption("Esta edicion modifica datos generales del pedido. Para cambiar productos, cancela el pedido y vuelve a capturarlo correctamente.")
+
+    cliente = st.text_input("Cliente / referencia", value=str(first.get("cliente", "")))
+    tipo_pedido = st.selectbox(
+        "Tipo de pedido",
+        ["Para llevar", "Comer aqui"],
+        index=0 if str(first.get("tipo_pedido", "Para llevar")) == "Para llevar" else 1
+    )
+    metodo_actual = str(first.get("metodo_pago", "Efectivo"))
+    metodos = ["Efectivo", "Transferencia", "Tarjeta"]
+    metodo_pago = st.selectbox("Metodo de pago", metodos, index=metodos.index(metodo_actual) if metodo_actual in metodos else 0)
+
+    estado_actual = str(first.get("estado", "Pendiente"))
+    estado = st.selectbox("Estado", ESTADOS_PEDIDO, index=ESTADOS_PEDIDO.index(estado_actual) if estado_actual in ESTADOS_PEDIDO else 0)
+
+    st.write("Detalle actual:")
+    st.dataframe(detail[["producto", "cantidad", "precio_unitario", "total_producto", "modificadores", "notas"]], width="stretch", hide_index=True)
+
+    st.divider()
+    st.subheader("Cancelar pedido")
+    motivo_cancelacion = st.text_input("Motivo de cancelacion")
+    admin_password = ""
+    if empleado == "Admin":
+        admin_password = st.text_input("Contraseña admin para cancelar", type="password")
+
+    c1, c2, c3 = st.columns(3)
+
+    with c1:
+        if st.button("Guardar cambios", width="stretch", type="primary"):
+            df.loc[mask, "cliente"] = cliente
+            df.loc[mask, "tipo_pedido"] = tipo_pedido
+            df.loc[mask, "metodo_pago"] = metodo_pago
+            df.loc[mask, "estado"] = estado
+            if estado == "Cancelado":
+                df.loc[mask, "cancelado"] = "Si"
+                df.loc[mask, "cancelado_por"] = empleado
+                df.loc[mask, "fecha_cancelacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            save_orders_df(df)
+            st.success("Pedido actualizado.")
+            st.rerun()
+
+    with c2:
+        if st.button("Cancelar pedido", width="stretch"):
+            if empleado == "Admin" and admin_password != ADMIN_CANCEL_PASSWORD:
+                st.error("Contraseña incorrecta.")
+            elif not motivo_cancelacion.strip():
+                st.warning("Escribe el motivo de cancelacion.")
+            else:
+                df.loc[mask, "estado"] = "Cancelado"
+                df.loc[mask, "cancelado"] = "Si"
+                df.loc[mask, "motivo_cancelacion"] = motivo_cancelacion
+                df.loc[mask, "cancelado_por"] = empleado
+                df.loc[mask, "fecha_cancelacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                save_orders_df(df)
+                st.success("Pedido cancelado.")
+                st.rerun()
+
+    with c3:
+        if st.button("Cerrar", width="stretch"):
+            st.rerun()
+
+
+@st.dialog("Detalle del pedido")
+def open_order_detail(pedido_id):
+    df = load_orders(include_cancelled=True)
+    if df.empty:
+        st.info("No hay datos.")
+        return
+
+    detail = df[df["pedido_id"].astype(str) == str(pedido_id)].copy()
+    if detail.empty:
+        st.warning("No encontre ese pedido.")
+        return
+
+    first = detail.iloc[0]
+    st.subheader(f"Pedido #{pedido_id}")
+    st.write(f"**Hora:** {first['fecha_hora'].strftime('%H:%M:%S') if pd.notna(first['fecha_hora']) else ''}")
+    st.write(f"**Estado:** {first['estado']}")
+    st.write(f"**Pago:** {first['metodo_pago']}")
+    st.write(f"**Tipo:** {first['tipo_pedido']}")
+    st.write(f"**Cliente:** {first['cliente']}")
+    st.write(f"**Empleado:** {first['empleado']}")
+    st.write(f"**Total:** {money(detail['total_pedido'].max())}")
+    if str(first.get("cancelado", "No")) == "Si":
+        st.error(f"Cancelado. Motivo: {first.get('motivo_cancelacion', '')}")
+
+    cols_to_show = ["producto", "cantidad", "precio_unitario", "total_producto", "modificadores", "notas"]
+    st.dataframe(detail[cols_to_show], width="stretch")
+
+# =========================
+# VISTA POS
+# =========================
+
+def render_pos(empleado):
+    st.markdown("""
+    <div class="topbar">
+        <div class="menu-icon">☰</div>
+        <div class="checkout-title">Ventas / POS</div>
+    </div>
+    """, unsafe_allow_html=True)
+
+    main_col, cart_col = st.columns([2.25, 1], gap="large")
+
+    with main_col:
+        categorias = get_categories()
+        cat_cols = st.columns(len(categorias))
+        for i, cat in enumerate(categorias):
+            with cat_cols[i]:
+                if st.button(cat, width="stretch", type="primary" if st.session_state.selected_category == cat else "secondary"):
+                    st.session_state.selected_category = cat
+                    st.rerun()
+
+        st.divider()
+
+        productos_disponibles = load_products(include_inactive=False)
+        filtered = productos_disponibles if st.session_state.selected_category == "ALL" else [p for p in productos_disponibles if p["categoria"] == st.session_state.selected_category]
+
+        cols_per_row = 3
+        for i in range(0, len(filtered), cols_per_row):
+            cols = st.columns(cols_per_row)
+            for j, product in enumerate(filtered[i:i + cols_per_row]):
+                with cols[j]:
+                    price_label = f"Starting {money(product['precio'])}" if product.get("precio_variable") else money(product["precio"])
+                    if product["tipo"] == "pedido_flautas":
+                        price_label = "$30 c/u"
+                    image_part = f'<img src="{product.get("image_url","")}" style="max-width:100%; max-height:100%; object-fit:contain;" />' if str(product.get("image_url","")).strip() else product['icono']
+                    st.markdown(f"""
+                        <div class="product-card">
+                            <div class="product-image">{image_part}</div>
+                            <div class="product-footer">
+                                <div class="product-name">{product['nombre']}</div>
+                                <div class="product-price">{price_label}</div>
+                            </div>
+                        </div>
+                    """, unsafe_allow_html=True)
+
+                    if st.button("Agregar", key=f"add_{product['nombre']}", width="stretch"):
+                        has_configured_variants = get_variant_count(product.get("producto_id", "")) > 0
+                        if product["requiere_modificador"] or has_configured_variants:
+                            open_modifier_dialog(product["nombre"])
+                        else:
+                            add_to_cart(product)
+                            st.toast(f"{product['nombre']} agregado")
+                            st.rerun()
+
+    with cart_col:
+        with st.container(border=True):
+            st.markdown('<div class="cart-title">Pedido actual</div>', unsafe_allow_html=True)
+            st.caption(f"Empleado: {empleado}")
+
+            if not st.session_state.cart:
+                st.info("No item")
+            else:
+                for idx, item in enumerate(st.session_state.cart):
+                    st.markdown('<div class="cart-item">', unsafe_allow_html=True)
+                    st.markdown(f'<div class="cart-item-title">{item["cantidad"]} x {item["producto"]} — {money(item["total"])}</div>', unsafe_allow_html=True)
+                    mod_text = summarize_modifiers(item["modificadores"])
+                    if mod_text:
+                        st.markdown(f'<div class="cart-item-detail">{mod_text}</div>', unsafe_allow_html=True)
+                    if item["notas"]:
+                        st.markdown(f'<div class="cart-item-detail">Nota: {item["notas"]}</div>', unsafe_allow_html=True)
+
+                    if item["tipo"] == "pedido_flautas":
+                        if st.button("Quitar", key=f"remove_{item['id']}", width="stretch"):
+                            st.session_state.cart.pop(idx)
+                            st.rerun()
+                    else:
+                        del_col, qty_col = st.columns([1, 1])
+                        with del_col:
+                            if st.button("Quitar", key=f"remove_{item['id']}", width="stretch"):
+                                st.session_state.cart.pop(idx)
+                                st.rerun()
+                        with qty_col:
+                            if st.button("+1", key=f"plus_{item['id']}", width="stretch"):
+                                item["cantidad"] += 1
+                                item["total"] = item["cantidad"] * item["precio_unitario"]
+                                st.rerun()
+                    st.markdown('</div>', unsafe_allow_html=True)
+
+            st.markdown(f'<div class="cart-total">{money(get_cart_total())}<br><span style="font-size:0.95rem;">{len(st.session_state.cart)} items</span></div>', unsafe_allow_html=True)
+
+            st.divider()
+            customer_name = st.text_input("Cliente / referencia", placeholder="Mesa 1, Juan, para llevar")
+            order_type = st.radio("Tipo", ["Para llevar", "Comer aqui"], horizontal=True)
+            payment_method = st.radio("Pago", ["Efectivo", "Transferencia", "Tarjeta"], horizontal=True)
+
+            if st.button("Continuar venta", width="stretch", type="primary", disabled=not st.session_state.cart):
+                order_id = st.session_state.order_counter
+                total = get_cart_total()
+                ticket_cliente = build_ticket_cliente(order_id, customer_name, payment_method, order_type, st.session_state.cart, total, empleado)
+                ticket_cocina = build_ticket_cocina(order_id, customer_name, order_type, st.session_state.cart)
+                save_order(order_id, customer_name, payment_method, order_type, st.session_state.cart, total, empleado)
+                st.session_state.last_ticket_cliente = ticket_cliente
+                st.session_state.last_ticket_cocina = ticket_cocina
+                st.session_state.cart = []
+                st.session_state.order_counter += 1
+                st.success(f"Pedido #{order_id} guardado")
+
+            if st.button("Vaciar pedido", width="stretch", disabled=not st.session_state.cart):
+                st.session_state.cart = []
+                st.rerun()
+
+    with st.expander("Ultimos tickets preparados"):
+        c1, c2 = st.columns(2)
+        with c1:
+            st.subheader("Ticket cliente")
+            if st.session_state.last_ticket_cliente:
+                st.markdown(f'<div class="ticket-box">{st.session_state.last_ticket_cliente}</div>', unsafe_allow_html=True)
+            else:
+                st.info("Todavia no hay ticket.")
+        with c2:
+            st.subheader("Ticket cocina")
+            if st.session_state.last_ticket_cocina:
+                st.markdown(f'<div class="ticket-box">{st.session_state.last_ticket_cocina}</div>', unsafe_allow_html=True)
+            else:
+                st.info("Todavia no hay ticket.")
+
+# =========================
+# VISTA ANALYTICS
+# =========================
+
+def render_analytics():
+    st.markdown('<div class="section-title">Analytics</div>', unsafe_allow_html=True)
+
+    df_all = load_orders(include_cancelled=True)
+    df = load_orders(include_cancelled=False)
+
+    if df_all.empty:
+        st.info("Todavia no hay pedidos guardados. Primero registra algunas ventas.")
+        return
+
+    st.subheader("Filtro de fecha de revision")
+    option = st.radio("Periodo", ["Hoy", "Esta semana", "Este mes", "Fechas especificas"], horizontal=True, label_visibility="collapsed")
+
+    if option == "Fechas especificas":
+        c1, c2 = st.columns(2)
+        with c1:
+            start_date = st.date_input("Fecha inicio", value=date.today())
+        with c2:
+            end_date = st.date_input("Fecha fin", value=date.today())
+        if end_date < start_date:
+            st.warning("La fecha fin no puede ser menor que la fecha inicio.")
+            return
+    else:
+        start_date, end_date = get_period_dates(option)
+
+    st.caption(f"Mostrando datos del {start_date.strftime('%d/%m/%Y')} al {end_date.strftime('%d/%m/%Y')}")
+
+    period_df = filter_orders_by_date(df, start_date, end_date)
+    period_all = filter_orders_by_date(df_all, start_date, end_date)
+
+    if period_all.empty:
+        st.warning("No hay ventas en el periodo seleccionado.")
+        return
+
+    order_table = make_order_level_table(period_df)
+    order_table_all = make_order_level_table(period_all)
+
+    total_sales = float(order_table["monto"].sum()) if not order_table.empty else 0
+    total_orders = int(order_table["pedido_id"].nunique()) if not order_table.empty else 0
+    avg_ticket = total_sales / total_orders if total_orders else 0
+    cancelled_orders = int(period_all[period_all["cancelado"].astype(str) == "Si"]["pedido_id"].nunique())
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Venta del periodo", money(total_sales))
+    k2.metric("Pedidos cobrados", total_orders)
+    k3.metric("Ticket promedio", money(avg_ticket))
+    k4.metric("Pedidos cancelados", cancelled_orders)
+
+    st.divider()
+
+    st.markdown('<div class="section-title">Resumen de productos vendidos</div>', unsafe_allow_html=True)
+    if period_df.empty:
+        st.info("Solo hay pedidos cancelados en este periodo.")
+    else:
+        summary = {
+            "Combos": int(period_df["no_combos"].sum()),
+            "Flautas": int(sum(period_df[col].sum() for col in FLAUTA_COLS.values())),
+            "Tortas": int(period_df["no_tortas"].sum()),
+            "Chilaquiles": int(period_df["no_chilaquiles"].sum()),
+            "Aguas": int(sum(period_df[col].sum() for col in AGUA_COLS.values())),
+            "Refrescos": int(sum(period_df[col].sum() for col in REFRESCO_COLS.values())),
+            "Bolis": int(sum(period_df[col].sum() for col in BOLI_COLS.values())),
+            "Cafes": int(period_df["no_cafes"].sum()),
+        }
+
+        s_cols = st.columns(8)
+        selected_detail = None
+        for i, (name, value) in enumerate(summary.items()):
+            with s_cols[i]:
+                if st.button(f"{name}\n\n{value}", key=f"summary_{name}", width="stretch"):
+                    selected_detail = name
+
+        if selected_detail:
+            st.session_state["analytics_detail"] = selected_detail
+
+        detail_selected = st.session_state.get("analytics_detail", None)
+
+        if detail_selected:
+            st.subheader(f"Detalle: {detail_selected}")
+
+            if detail_selected == "Combos":
+                combo_df = period_df[period_df["producto"] == "Combo"]
+                st.write("**Flautas vendidas dentro de combos por relleno**")
+                rows = [{"relleno": sabor, "cantidad": int(combo_df[col].sum())} for sabor, col in FLAUTA_COLS.items()]
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+                st.write("**Bebidas elegidas en combos**")
+                bebidas_combo = combo_df.groupby("bebida", dropna=False)["cantidad"].sum().reset_index()
+                bebidas_combo.columns = ["bebida", "cantidad"]
+                st.dataframe(bebidas_combo[bebidas_combo["bebida"].astype(str) != ""], width="stretch", hide_index=True)
+                st.write("**Combinaciones de flautas en combos**")
+                combo_pairs = combo_df.groupby(["sabor_1", "sabor_2"], dropna=False)["cantidad"].sum().reset_index()
+                combo_pairs.columns = ["flauta_1", "flauta_2", "cantidad"]
+                st.dataframe(combo_pairs, width="stretch", hide_index=True)
+
+            elif detail_selected == "Flautas":
+                rows = [{"relleno": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in FLAUTA_COLS.items()]
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+            elif detail_selected == "Aguas":
+                rows = [{"sabor_agua": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in AGUA_COLS.items()]
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+            elif detail_selected == "Refrescos":
+                rows = [{"refresco": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in REFRESCO_COLS.items()]
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+            elif detail_selected == "Bolis":
+                rows = [{"sabor_boli": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in BOLI_COLS.items()]
+                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+
+            else:
+                st.info("Este producto no tiene desglose adicional.")
+
+    st.divider()
+
+    st.markdown('<div class="section-title">Historial de pedidos</div>', unsafe_allow_html=True)
+    if order_table_all.empty:
+        st.info("No hay pedidos.")
+    else:
+        order_table_display = order_table_all.copy()
+        order_table_display["monto"] = order_table_display["monto"].map(lambda x: money(x))
+        st.dataframe(order_table_display, width="stretch", hide_index=True)
+
+        pedido_options = order_table_all["pedido_id"].tolist()
+        selected_order = st.selectbox("Abrir detalle del pedido", pedido_options)
+        if st.button("Ver detalle", width="stretch"):
+            open_order_detail(selected_order)
+
+    st.divider()
+
+    st.markdown('<div class="section-title">Detalle crudo de ventas</div>', unsafe_allow_html=True)
+    st.dataframe(period_all.sort_values("fecha_hora", ascending=False), width="stretch")
+
+    st.divider()
+
+    st.markdown('<div class="section-title">Resumen diario del periodo</div>', unsafe_allow_html=True)
+    daily_summary = make_daily_summary(period_df)
+    st.dataframe(daily_summary, width="stretch", hide_index=True)
+    st.download_button("Descargar resumen diario CSV", data=daily_summary.to_csv(index=False, encoding="utf-8-sig"), file_name="resumen_diario_periodo.csv", mime="text/csv", width="stretch")
+
+# =========================
+# CORTE DE CAJA
+# =========================
+
+def render_corte_caja(empleado):
+    st.markdown('<div class="section-title">Corte de caja</div>', unsafe_allow_html=True)
+
+    fecha_corte = st.date_input("Fecha de corte", value=date.today())
+    corte_ya_existe = cash_cut_exists(fecha_corte)
+    if corte_ya_existe:
+        st.warning("Ya existe un corte de caja guardado para esta fecha. No se permite guardar otro corte del mismo dia.")
+
+    df = load_orders(include_cancelled=False)
+    df_day = filter_orders_by_date(df, fecha_corte, fecha_corte)
+
+    gastos = load_expenses()
+    gastos_day = gastos[(gastos["fecha"] == fecha_corte) & (gastos["tipo"] == "Gasto de caja")].copy() if not gastos.empty else pd.DataFrame()
+
+    if df_day.empty:
+        venta_total = venta_efectivo = venta_transferencia = venta_tarjeta = 0
+        pedidos = 0
+    else:
+        order_table = make_order_level_table(df_day)
+        pedidos = order_table["pedido_id"].nunique()
+        venta_total = float(order_table["monto"].sum())
+        venta_efectivo = float(order_table[order_table["tipo_pago"] == "Efectivo"]["monto"].sum())
+        venta_transferencia = float(order_table[order_table["tipo_pago"] == "Transferencia"]["monto"].sum())
+        venta_tarjeta = float(order_table[order_table["tipo_pago"] == "Tarjeta"]["monto"].sum())
+
+    gastos_caja = float(gastos_day["monto"].sum()) if not gastos_day.empty else 0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Venta total", money(venta_total))
+    k2.metric("Efectivo", money(venta_efectivo))
+    k3.metric("Transferencia", money(venta_transferencia))
+    k4.metric("Tarjeta", money(venta_tarjeta))
+
+    st.metric("Gastos de caja registrados", money(gastos_caja))
+
+    st.divider()
+    st.subheader("Registrar gasto de caja")
+    with st.form("form_gasto_caja"):
+        c1, c2, c3 = st.columns(3)
+        with c1:
+            concepto = st.selectbox("Concepto", ["Hielo", "Bolsas", "Servilletas", "Gas", "Proveedor", "Taxi", "Compra urgente", "Otro"])
+        with c2:
+            monto_gasto = st.number_input("Monto", min_value=0.0, value=0.0, step=10.0)
+        with c3:
+            nota_gasto = st.text_input("Nota")
+        if st.form_submit_button("Guardar gasto de caja", width="stretch", type="primary"):
+            if monto_gasto > 0:
+                add_expense(fecha_corte, concepto, monto_gasto, "Gasto de caja", empleado, nota_gasto)
+                st.success("Gasto guardado.")
+                st.rerun()
+            else:
+                st.warning("El monto debe ser mayor a cero.")
+
+    st.divider()
+    st.subheader("Cerrar caja")
+
+    with st.form("form_corte"):
+        dinero_inicial = st.number_input("Dinero al inicio del dia en caja registradora", min_value=0.0, value=0.0, step=50.0)
+        efectivo_contado = st.number_input("Efectivo contado al cierre", min_value=0.0, value=0.0, step=50.0)
+        nota_corte = st.text_area("Nota del corte")
+        efectivo_esperado = dinero_inicial + venta_efectivo - gastos_caja
+        sobrante_faltante = efectivo_contado - efectivo_esperado
+
+        st.info(f"Efectivo esperado: {money(efectivo_esperado)}")
+        if sobrante_faltante >= 0:
+            st.success(f"Sobrante: {money(sobrante_faltante)}")
+        else:
+            st.error(f"Faltante: {money(sobrante_faltante)}")
+
+        if st.form_submit_button("Guardar corte de caja", width="stretch", type="primary", disabled=corte_ya_existe):
+            row = {
+                "fecha_corte": fecha_corte.strftime("%Y-%m-%d"),
+                "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "empleado": empleado,
+                "dinero_inicial": dinero_inicial,
+                "venta_total": venta_total,
+                "venta_efectivo": venta_efectivo,
+                "venta_transferencia": venta_transferencia,
+                "venta_tarjeta": venta_tarjeta,
+                "gastos_caja": gastos_caja,
+                "efectivo_esperado": efectivo_esperado,
+                "efectivo_contado": efectivo_contado,
+                "sobrante_faltante": sobrante_faltante,
+                "nota": nota_corte,
+            }
+            add_cash_cut(row)
+            st.success("Corte guardado.")
+
+    st.divider()
+    st.subheader("Gastos de caja del dia")
+    if gastos_day.empty:
+        st.info("No hay gastos de caja registrados.")
+    else:
+        st.dataframe(gastos_day, width="stretch", hide_index=True)
+
+    st.subheader("Cortes guardados")
+    cortes = load_cash_cuts()
+    if cortes.empty:
+        st.info("No hay cortes guardados.")
+    else:
+        st.dataframe(cortes.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+
+# =========================
+# GESTION DE PEDIDOS
+# =========================
+
+def render_gestion_pedidos(empleado):
+    st.markdown('<div class="section-title">Gestion de pedidos</div>', unsafe_allow_html=True)
+
+    df = load_orders(include_cancelled=True)
+    if df.empty:
+        st.info("No hay pedidos.")
+        return
+
+    fecha = st.date_input("Fecha", value=date.today())
+    df_day = filter_orders_by_date(df, fecha, fecha)
+
+    if df_day.empty:
+        st.info("No hay pedidos en esta fecha.")
+        return
+
+    order_table = make_order_level_table(df_day)
+    display = order_table.copy()
+    display["monto"] = display["monto"].map(lambda x: money(x))
+
+    # Asegurar columnas solicitadas visibles aunque vengan vacias
+    for col in ["cancelado_por", "hora_cancelacion"]:
+        if col not in display.columns:
+            display[col] = ""
+
+    st.dataframe(display, width="stretch", hide_index=True)
+
+    pedidos = order_table["pedido_id"].tolist()
+    selected = st.selectbox("Selecciona pedido para modificar", pedidos)
+
+    if st.button("Modificar pedido seleccionado", width="stretch", type="primary"):
+        open_edit_order_dialog(selected, empleado)
+
+    st.caption("Tip: el popup permite cambiar datos generales, estado o cancelar. Para cambiar productos, lo más limpio es cancelar y recapturar el pedido.")
+
+# =========================
+# OPERACION: GASTOS, MERMAS, PRODUCCION
+# =========================
+
+def render_operacion(empleado):
+    st.markdown('<div class="section-title">Operacion</div>', unsafe_allow_html=True)
+
+    tab_gastos, tab_mermas, tab_produccion = st.tabs(["Gastos del dia", "Mermas y sobrantes", "Produccion sugerida"])
+
+    with tab_gastos:
+        st.subheader("Registrar gasto operativo")
+        with st.form("form_gasto_operativo"):
+            fecha_gasto = st.date_input("Fecha", value=date.today(), key="fecha_gasto_operativo")
+            concepto = st.selectbox("Concepto", ["Proveedor", "Gas", "Insumos", "Empaque", "Limpieza", "Transporte", "Otro"], key="concepto_operativo")
+            monto = st.number_input("Monto", min_value=0.0, value=0.0, step=10.0, key="monto_operativo")
+            nota = st.text_input("Nota", key="nota_operativo")
+            if st.form_submit_button("Guardar gasto operativo", width="stretch", type="primary"):
+                if monto > 0:
+                    add_expense(fecha_gasto, concepto, monto, "Gasto operativo", empleado, nota)
+                    st.success("Gasto operativo guardado.")
+                else:
+                    st.warning("El monto debe ser mayor a cero.")
+
+        st.subheader("Historial de gastos")
+        gastos = load_expenses()
+        if gastos.empty:
+            st.info("No hay gastos guardados.")
+        else:
+            st.dataframe(gastos.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+
+    with tab_mermas:
+        st.subheader("Registrar merma o sobrante")
+        with st.form("form_merma"):
+            fecha_m = st.date_input("Fecha", value=date.today(), key="fecha_merma")
+            tipo = st.radio("Tipo", ["Merma", "Sobrante", "Faltante"], horizontal=True)
+            producto = st.selectbox("Producto", ["Pollo", "Papa con chorizo", "Tinga", "Cochinita pibil", "Queso", "Salsa", "Crema", "Lechuga", "Agua", "Bolis", "Otro"])
+            cantidad = st.number_input("Cantidad", min_value=0.0, value=0.0, step=1.0)
+            unidad = st.selectbox("Unidad", ["piezas", "kg", "g", "litros", "vasos", "bolsas"])
+            nota = st.text_input("Nota", key="nota_merma")
+            if st.form_submit_button("Guardar registro", width="stretch", type="primary"):
+                if cantidad > 0:
+                    add_waste(fecha_m, tipo, producto, cantidad, unidad, empleado, nota)
+                    st.success("Registro guardado.")
+                else:
+                    st.warning("La cantidad debe ser mayor a cero.")
+
+        st.subheader("Historial de mermas y sobrantes")
+        mermas = load_waste()
+        if mermas.empty:
+            st.info("No hay registros.")
+        else:
+            st.dataframe(mermas.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+
+    with tab_produccion:
+        st.subheader("Produccion sugerida")
+        st.caption("Basada en ventas cobradas de los ultimos dias. Es una guia, no una orden definitiva.")
+
+        days = st.slider("Dias historicos a considerar", min_value=3, max_value=30, value=7)
+        factor = st.slider("Colchon extra de preparacion", min_value=0, max_value=50, value=15, step=5)
+
+        df = load_orders(include_cancelled=False)
+        if df.empty:
+            st.info("Todavia no hay ventas para sugerir produccion.")
+        else:
+            end_date = date.today()
+            start_date = end_date - timedelta(days=days - 1)
+            period_df = filter_orders_by_date(df, start_date, end_date)
+
+            if period_df.empty:
+                st.info("No hay ventas en el periodo seleccionado.")
+            else:
+                rows = []
+                for sabor, col in FLAUTA_COLS.items():
+                    total = int(period_df[col].sum())
+                    promedio = total / days
+                    sugerido = int(round(promedio * (1 + factor / 100)))
+                    rows.append({"tipo": "Relleno flauta", "producto": sabor, "vendido_periodo": total, "promedio_diario": round(promedio, 2), "sugerido_manana": sugerido})
+
+                for sabor, col in AGUA_COLS.items():
+                    total = int(period_df[col].sum())
+                    promedio = total / days
+                    sugerido = int(round(promedio * (1 + factor / 100)))
+                    rows.append({"tipo": "Agua", "producto": sabor, "vendido_periodo": total, "promedio_diario": round(promedio, 2), "sugerido_manana": sugerido})
+
+                prod = pd.DataFrame(rows)
+                st.dataframe(prod, width="stretch", hide_index=True)
+                st.download_button("Descargar produccion sugerida CSV", data=prod.to_csv(index=False, encoding="utf-8-sig"), file_name="produccion_sugerida.csv", mime="text/csv", width="stretch")
+
+
+# =========================
+# REQUISICION DE COMPRAS
+# =========================
+
+def render_requisicion(empleado):
+    st.markdown('<div class="section-title">Requisicion de compras</div>', unsafe_allow_html=True)
+    st.caption("Lista para pedir material para mañana. Excluye mantenimiento y utensilios.")
+
+    fecha_para_compra = st.date_input("Fecha para la compra/preparacion", value=date.today() + timedelta(days=1))
+
+    st.subheader("Capturar requisicion")
+    st.write("Ajusta la medida de cada insumo. Deja en 0 lo que no se va a pedir.")
+
+    edited = st.data_editor(
+        pd.DataFrame(DEFAULT_REQUISITION_ITEMS),
+        width="stretch",
+        hide_index=True,
+        num_rows="dynamic",
+        column_config={
+            "descripcion": st.column_config.TextColumn("Producto / insumo"),
+            "gramaje": st.column_config.TextColumn("Gramaje / unidad"),
+            "medida": st.column_config.NumberColumn("Medida a pedir", min_value=0, step=1),
+        }
+    )
+
+    nota_general = st.text_area("Nota general de requisicion")
+
+    if st.button("Guardar requisicion", width="stretch", type="primary"):
+        rows = []
+        now = datetime.now()
+        for _, r in edited.iterrows():
+            medida = float(r.get("medida", 0) or 0)
+            descripcion = str(r.get("descripcion", "")).strip()
+            gramaje = str(r.get("gramaje", "")).strip()
+            if descripcion and medida > 0:
+                rows.append({
+                    "fecha_hora": now.strftime("%Y-%m-%d %H:%M:%S"),
+                    "fecha_requisicion": date.today().strftime("%Y-%m-%d"),
+                    "fecha_para_compra": fecha_para_compra.strftime("%Y-%m-%d"),
+                    "empleado": empleado,
+                    "descripcion": descripcion,
+                    "gramaje": gramaje,
+                    "medida": medida,
+                    "nota": nota_general,
+                })
+        if rows:
+            save_requisition_rows(rows)
+            st.success("Requisicion guardada.")
+        else:
+            st.warning("No hay productos con medida mayor a 0.")
+
+    st.divider()
+    st.subheader("Historial de requisiciones")
+    req = load_requisitions()
+    if req.empty:
+        st.info("No hay requisiciones guardadas.")
+    else:
+        st.dataframe(req.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+        st.download_button(
+            "Descargar requisiciones CSV",
+            data=req.to_csv(index=False, encoding="utf-8-sig"),
+            file_name="requisiciones_compras.csv",
+            mime="text/csv",
+            width="stretch"
+        )
+
+
+# =========================
+# COMPRAS DE PROVEEDORES
+# =========================
+
+def render_compras(empleado):
+    st.markdown('<div class="section-title">Compras de proveedores</div>', unsafe_allow_html=True)
+    st.caption("Registro diario de mercancia recibida en caja. Calcula costo unitario automatico y guarda respaldo local + Google Sheets.")
+
+    tab_reg, tab_hist, tab_dicc, tab_gsheets = st.tabs([
+        "Registrar compra",
+        "Compras registradas",
+        "Diccionario de productos",
+        "Conexion Google Sheets",
+    ])
+
+    catalog_df = load_purchase_catalog(include_inactive=False)
+    productos_lista = catalog_df["producto"].tolist()
+
+    with tab_reg:
+        st.subheader("Nueva compra a proveedor")
+
+        c_top1, c_top2 = st.columns(2)
+        with c_top1:
+            fecha_compra = st.date_input("Fecha de compra", value=date.today(), key="compra_fecha")
+        with c_top2:
+            proveedor = st.selectbox("Proveedor", PROVEEDORES_COMPRAS, key="compra_proveedor")
+
+        proveedor_detalle = proveedor
+        if proveedor == "Otro":
+            proveedor_detalle = st.text_input(
+                "Especifica el nombre del proveedor",
+                placeholder="Ej. Tortilleria El Centro, Panaderia San Jose, Mercado...",
+                key="compra_proveedor_otro",
+            )
+
+        st.markdown("---")
+        modo_producto = st.radio(
+            "Seleccion de producto",
+            ["Elegir del diccionario estandar (recomendado)", "Agregar producto nuevo al diccionario"],
+            horizontal=True,
+            key="compra_modo_producto",
+        )
+
+        unidad_default_idx = 0
+        if modo_producto == "Elegir del diccionario estandar (recomendado)" and productos_lista:
+            producto_sel = st.selectbox("Producto", productos_lista, key="compra_producto_sel")
+            match = catalog_df[catalog_df["producto"] == producto_sel]
+            if not match.empty:
+                u_def = str(match.iloc[0]["unidad_default"]).strip()
+                if u_def in UNIDADES_MEDIDA_COMPRAS:
+                    unidad_default_idx = UNIDADES_MEDIDA_COMPRAS.index(u_def)
+            producto_final = producto_sel
+        else:
+            producto_final = st.text_input(
+                "Nombre estandar del nuevo producto",
+                placeholder="Ej. Cilantro, Servilletas jumbo, Gas LP...",
+                key="compra_producto_nuevo",
+            )
+
+        c_det1, c_det2, c_det3 = st.columns(3)
+        with c_det1:
+            unidad_medida = st.selectbox(
+                "Unidad de medida",
+                UNIDADES_MEDIDA_COMPRAS,
+                index=unidad_default_idx,
+                key="compra_unidad",
+            )
+            if unidad_medida == "otro":
+                unidad_medida = st.text_input("Especifica unidad", placeholder="Ej. manojo, reja...", key="compra_unidad_otra")
+        with c_det2:
+            cantidad = st.number_input(
+                "Cantidad",
+                min_value=0.0,
+                value=0.0,
+                step=0.5,
+                format="%.3f",
+                key="compra_cantidad",
+            )
+        with c_det3:
+            precio_total = st.number_input(
+                "Precio total ($)",
+                min_value=0.0,
+                value=0.0,
+                step=10.0,
+                format="%.2f",
+                key="compra_precio_total",
+            )
+
+        costo_unitario_preview = (precio_total / cantidad) if cantidad > 0 else 0.0
+        st.info(
+            f"**Costo unitario calculado:** {money(costo_unitario_preview)} por {unidad_medida or 'unidad'}  |  "
+            f"**Fecha/hora de captura:** {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"
+        )
+
+        nota_compra = st.text_input("Nota / folio de nota (opcional)", placeholder="Ej. Pago en efectivo de caja, nota #142...", key="compra_nota")
+
+        if st.button("Guardar compra", type="primary", width="stretch", key="btn_guardar_compra"):
+            if proveedor == "Otro" and not str(proveedor_detalle).strip():
+                st.warning("Por favor especifica el nombre del proveedor en 'Otro'.")
+            elif not str(producto_final).strip():
+                st.warning("Por favor selecciona o escribe el nombre del producto.")
+            elif not str(unidad_medida).strip():
+                st.warning("Por favor especifica la unidad de medida.")
+            elif cantidad <= 0:
+                st.warning("La cantidad debe ser mayor a 0.")
+            elif precio_total <= 0:
+                st.warning("El precio total debe ser mayor a 0.")
+            else:
+                if modo_producto != "Elegir del diccionario estandar (recomendado)":
+                    add_item_to_purchase_catalog(
+                        producto_final,
+                        unidad_default=unidad_medida,
+                        proveedor_sugerido=proveedor_detalle if proveedor == "Otro" else proveedor,
+                    )
+                row_saved, gs_ok, gs_msg = add_purchase(
+                    fecha_compra=fecha_compra,
+                    proveedor=proveedor,
+                    proveedor_detalle=proveedor_detalle,
+                    producto=producto_final,
+                    unidad_medida=unidad_medida,
+                    cantidad=cantidad,
+                    precio_total=precio_total,
+                    empleado=empleado,
+                    nota=nota_compra,
+                )
+                st.success(
+                    f"Compra guardada ({row_saved['compra_id']}): {row_saved['cantidad']} {row_saved['unidad_medida']} de "
+                    f"{row_saved['producto']} ({row_saved['proveedor_detalle']}) — Total: {money(row_saved['precio_total'])} | "
+                    f"Costo unitario: {money(row_saved['costo_unitario'])}"
+                )
+                if gs_ok:
+                    st.toast("Sincronizado con Google Sheets", icon="✅")
+                else:
+                    st.caption(f"Respaldo local guardado en CSV. Estado Google Sheets: {gs_msg}")
+
+    with tab_hist:
+        st.subheader("Historial de compras")
+        df_p = load_purchases()
+        if df_p.empty:
+            st.info("Todavia no hay compras registradas.")
+        else:
+            f1, f2, f3 = st.columns([1, 1, 1])
+            with f1:
+                filtro_fecha = st.selectbox("Periodo", ["Hoy", "Ultimos 7 dias", "Este mes", "Todas"], key="filtro_compras_periodo")
+            with f2:
+                prov_opts = ["Todos"] + sorted(df_p["proveedor_detalle"].dropna().astype(str).unique().tolist())
+                filtro_prov = st.selectbox("Proveedor", prov_opts, key="filtro_compras_prov")
+            with f3:
+                st.write("")
+                if st.button("Sincronizar pendientes a Google Sheets", width="stretch", key="btn_sync_gsheets"):
+                    cnt, sync_msg = sync_pending_purchases_to_gsheets()
+                    if cnt > 0:
+                        st.success(sync_msg)
+                        st.rerun()
+                    else:
+                        st.info(sync_msg)
+
+            df_view = df_p.copy()
+            hoy = date.today()
+            if filtro_fecha == "Hoy":
+                df_view = df_view[df_view["fecha_compra"] == hoy]
+            elif filtro_fecha == "Ultimos 7 dias":
+                df_view = df_view[df_view["fecha_compra"] >= (hoy - timedelta(days=6))]
+            elif filtro_fecha == "Este mes":
+                df_view = df_view[df_view["fecha_compra"] >= hoy.replace(day=1)]
+
+            if filtro_prov != "Todos":
+                df_view = df_view[df_view["proveedor_detalle"].astype(str) == filtro_prov]
+
+            m1, m2, m3 = st.columns(3)
+            m1.metric("Registros mostrados", len(df_view))
+            m2.metric("Gasto total en compras", money(df_view["precio_total"].sum()))
+            pendientes = int((df_p["sincronizado_gsheets"].astype(str).str.lower() != "si").sum())
+            m3.metric("Pendientes Google Sheets", pendientes)
+
+            df_show = df_view.sort_values("fecha_hora_registro", ascending=False).copy()
+            st.dataframe(
+                df_show,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "compra_id": "ID",
+                    "fecha_compra": "Fecha compra",
+                    "fecha_hora_registro": "Registrado el",
+                    "proveedor": "Categoria Prov.",
+                    "proveedor_detalle": "Proveedor",
+                    "producto": "Producto",
+                    "unidad_medida": "Unidad",
+                    "cantidad": st.column_config.NumberColumn("Cantidad", format="%.3f"),
+                    "precio_total": st.column_config.NumberColumn("Precio total", format="$%.2f"),
+                    "costo_unitario": st.column_config.NumberColumn("Costo unitario", format="$%.2f"),
+                    "empleado": "Cajero",
+                    "nota": "Nota",
+                    "sincronizado_gsheets": "En Google Sheets",
+                },
+            )
+
+            st.download_button(
+                "Descargar compras CSV",
+                data=df_show.to_csv(index=False, encoding="utf-8-sig"),
+                file_name="compras_proveedores.csv",
+                mime="text/csv",
+                width="stretch",
+            )
+
+    with tab_dicc:
+        st.subheader("Diccionario estandar de productos")
+        st.caption("Manten nombres uniformes para poder analizar compras semanales sin duplicados por ortografia.")
+        full_cat = load_purchase_catalog(include_inactive=True)
+        edited_cat = st.data_editor(
+            full_cat,
+            width="stretch",
+            hide_index=True,
+            num_rows="dynamic",
+            column_config={
+                "producto": st.column_config.TextColumn("Nombre estandar del producto", required=True),
+                "unidad_default": st.column_config.SelectboxColumn("Unidad habitual", options=UNIDADES_MEDIDA_COMPRAS, default="kg"),
+                "proveedor_sugerido": st.column_config.SelectboxColumn("Proveedor habitual", options=PROVEEDORES_COMPRAS, default="Torres"),
+                "activo": st.column_config.CheckboxColumn("Activo", default=True),
+            },
+            key="editor_catalogo_compras",
+        )
+        if st.button("Guardar cambios del diccionario", type="primary", width="stretch", key="btn_save_catalogo"):
+            save_purchase_catalog(edited_cat)
+            st.success("Diccionario de productos actualizado.")
+            st.rerun()
+
+    with tab_gsheets:
+        st.subheader("Configuracion de Google Sheets")
+        st.markdown(
+            """
+            Para que cada compra se guarde automaticamente en tu hoja de calculo de Google:
+            1. Crea una hoja de calculo en Google Sheets (ej. **Compras La Flauteria**).
+            2. En Google Cloud Console, crea una **Cuenta de Servicio (Service Account)** con la API de Google Sheets habilitada y descarga su llave JSON.
+            3. Comparte tu Google Sheet con el correo `client_email` de esa cuenta de servicio con permiso de **Editor**.
+            4. Sube aqui el archivo JSON y pega el enlace o ID de tu Google Sheet.
+            """
+        )
+
+        cfg = load_gsheets_config()
+        creds_ok = GSHEETS_CREDS_FILE.exists()
+        if creds_ok:
+            st.success("Archivo de credenciales detectado: data/google_service_account.json")
+        else:
+            st.warning("Aun no se ha cargado el archivo JSON de credenciales (data/google_service_account.json).")
+
+        uploaded_json = st.file_uploader("Subir llave JSON de Google Service Account", type=["json"], key="uploader_gsheets_json")
+        if uploaded_json is not None:
+            GSHEETS_CREDS_FILE.write_bytes(uploaded_json.getvalue())
+            st.success("Credenciales JSON guardadas en data/google_service_account.json.")
+            st.rerun()
+
+        with st.form("form_gsheets_cfg"):
+            enabled = st.checkbox("Activar guardado automatico en Google Sheets", value=bool(cfg.get("enabled", False)))
+            sheet_url = st.text_input(
+                "URL o ID de Google Sheet",
+                value=cfg.get("sheet_id_or_url", ""),
+                placeholder="https://docs.google.com/spreadsheets/d/1ABCdEfGhIjKlMnOpQrStUvWxYz/edit",
+            )
+            ws_name = st.text_input(
+                "Nombre de la pestana (hoja) dentro del archivo",
+                value=cfg.get("worksheet_name", "Compras_Proveedores"),
+            )
+            col_gs1, col_gs2 = st.columns(2)
+            with col_gs1:
+                save_cfg_btn = st.form_submit_button("Guardar configuracion", type="primary", width="stretch")
+            with col_gs2:
+                test_cfg_btn = st.form_submit_button("Guardar y probar conexion", width="stretch")
+
+            if save_cfg_btn or test_cfg_btn:
+                new_cfg = {
+                    "enabled": enabled,
+                    "sheet_id_or_url": sheet_url.strip(),
+                    "worksheet_name": ws_name.strip() or "Compras_Proveedores",
+                }
+                save_gsheets_config(new_cfg)
+                if test_cfg_btn:
+                    ws, err = get_gsheets_worksheet()
+                    if ws is not None:
+                        st.success(f"Conexion exitosa con la pestana '{ws.title}' en Google Sheets.")
+                    else:
+                        st.error(err)
+                else:
+                    st.success("Configuracion de Google Sheets guardada.")
+
+
+# =========================
+# CONFIGURACION FASE 0
+# =========================
+
+
+@st.dialog("Nuevo producto")
+def open_new_product_dialog():
+    st.subheader("Agregar producto")
+
+    nombre = st.text_input("Nombre del producto")
+    categoria = st.text_input("Categoria", value="GENERAL")
+    precio = st.number_input("Precio base", min_value=0.0, value=0.0, step=1.0)
+    tipo = st.selectbox(
+        "Tipo",
+        ["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"]
+    )
+    icono = st.text_input("Icono", value="🍽️")
+    image_url = st.text_input("URL de imagen opcional")
+    activo = st.checkbox("Activo", value=True)
+
+    if st.button("Crear producto", width="stretch", type="primary"):
+        if not nombre.strip():
+            st.warning("Escribe el nombre del producto.")
+        else:
+            pid = slug(nombre)
+            producto = {
+                "producto_id": pid,
+                "nombre": nombre.strip(),
+                "categoria": categoria.strip().upper() if categoria.strip() else "GENERAL",
+                "precio": float(precio),
+                "tipo": tipo,
+                "icono": icono.strip() if icono.strip() else "🍽️",
+                "image_url": image_url.strip(),
+                "requiere_modificador": tipo in ["agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"],
+                "precio_variable": tipo in ["refresco", "pedido_flautas"],
+                "activo": activo,
+            }
+            upsert_product(producto)
+
+            default_variants = create_default_variant_rows(pid, tipo)
+            if default_variants:
+                save_product_variants(pid, pd.DataFrame(default_variants))
+
+            st.session_state.config_selected_product_id = pid
+            st.success("Producto creado.")
+            st.rerun()
+
+
+def render_configuracion():
+    st.markdown('<div class="section-title">Configuracion</div>', unsafe_allow_html=True)
+    st.caption("Fase 0: aqui puedes administrar productos y equipo con una vista mas parecida a Kyte.")
+
+    tab_productos, tab_equipo = st.tabs(["Productos", "Equipo"])
+
+    with tab_productos:
+        header1, header2 = st.columns([3,1])
+        with header1:
+            search = st.text_input("Buscar producto", placeholder="Item o codigo")
+        with header2:
+            if st.button("+ Nuevo producto", width="stretch", type="primary"):
+                open_new_product_dialog()
+
+        productos = load_products(include_inactive=True)
+        productos_df = pd.DataFrame(productos)
+        if productos_df.empty:
+            st.info("No hay productos cargados.")
+        else:
+            if search.strip():
+                mask = productos_df["nombre"].astype(str).str.contains(search, case=False, na=False) | productos_df["producto_id"].astype(str).str.contains(search, case=False, na=False)
+                productos_df = productos_df[mask].copy()
+
+            left, right = st.columns([1.1, 1.4], gap="large")
+
+            with left:
+                st.subheader(f"Items ({len(productos_df)})")
+                for _, p in productos_df.sort_values("nombre").iterrows():
+                    vcount = get_variant_count(p["producto_id"])
+                    rowcols = st.columns([4,1])
+                    with rowcols[0]:
+                        img_or_icon = p.get("icono", "🍽️") if not str(p.get("image_url","")) else "🖼️"
+                        active_txt = "Activo" if normalize_bool(p.get("activo", True)) else "Inactivo"
+                        st.markdown(f"**{img_or_icon} {p['nombre']}**  ")
+                        st.caption(f"{p['categoria']} | {money(p['precio'])} | Variantes: {vcount} | {active_txt}")
+                    with rowcols[1]:
+                        if st.button("Abrir", key=f"open_cfg_{p['producto_id']}", width="stretch"):
+                            st.session_state.config_selected_product_id = p["producto_id"]
+                            st.rerun()
+                    st.divider()
+
+            with right:
+                selected_id = st.session_state.get("config_selected_product_id")
+                if not selected_id or selected_id not in productos_df["producto_id"].tolist() and selected_id not in pd.DataFrame(load_products(include_inactive=True))["producto_id"].tolist():
+                    if len(productos_df):
+                        st.session_state.config_selected_product_id = productos_df.iloc[0]["producto_id"]
+                        selected_id = st.session_state.config_selected_product_id
+                all_products_df = pd.DataFrame(load_products(include_inactive=True))
+                selected = all_products_df[all_products_df["producto_id"] == selected_id].iloc[0] if selected_id is not None and not all_products_df[all_products_df["producto_id"] == selected_id].empty else None
+
+                if selected is None:
+                    st.info("Selecciona un producto para editarlo.")
+                else:
+                    st.subheader(str(selected["nombre"]))
+                    t1, t2, t3 = st.tabs(["Product", "Variants", "Stock"])
+
+                    with t1:
+                        with st.form(f"form_product_{selected_id}"):
+                            st.text_input("Product ID", value=str(selected["producto_id"]), disabled=True)
+                            nombre = st.text_input("Product name", value=str(selected["nombre"]))
+                            categoria = st.text_input("Category", value=str(selected["categoria"]))
+                            precio = st.number_input("Precio", min_value=0.0, value=float(selected["precio"]), step=1.0)
+                            tipo = st.selectbox("Tipo", ["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"], index=["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"].index(str(selected["tipo"])) if str(selected["tipo"]) in ["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"] else 0)
+                            icono = st.text_input("Icono", value=str(selected.get("icono", "🍽️")))
+                            image_url = st.text_input("Imagen URL", value=str(selected.get("image_url", "")))
+                            activo = st.checkbox("Show product on catalog", value=normalize_bool(selected.get("activo", True)))
+                            submitted = st.form_submit_button("Save", width="stretch", type="primary")
+                            if submitted:
+                                producto = {
+                                    "producto_id": selected_id,
+                                    "nombre": nombre.strip(),
+                                    "categoria": categoria.strip().upper() if categoria.strip() else "GENERAL",
+                                    "precio": float(precio),
+                                    "tipo": tipo,
+                                    "icono": icono.strip() if icono.strip() else "🍽️",
+                                    "image_url": image_url.strip(),
+                                    "requiere_modificador": tipo in ["agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"],
+                                    "precio_variable": tipo in ["refresco", "pedido_flautas"],
+                                    "activo": activo,
+                                }
+                                upsert_product(producto)
+                                st.success("Producto guardado.")
+                                st.rerun()
+
+                        c1, c2 = st.columns(2)
+                        with c1:
+                            if st.button("Desactivar / activar", key=f"toggle_{selected_id}", width="stretch"):
+                                producto = {k: selected[k] for k in selected.index}
+                                producto["activo"] = not normalize_bool(selected.get("activo", True))
+                                upsert_product(producto)
+                                st.success("Estado actualizado.")
+                                st.rerun()
+                        with c2:
+                            if st.button("Eliminar producto", key=f"delete_{selected_id}", width="stretch"):
+                                delete_product(selected_id)
+                                st.session_state.config_selected_product_id = None
+                                st.success("Producto eliminado.")
+                                st.rerun()
+
+                    with t2:
+                        st.write("Aqui puedes personalizar las variantes/modificadores del producto.")
+                        var_df = load_product_variants(selected_id)
+                        if var_df.empty:
+                            var_df = pd.DataFrame(columns=["product_id", "group_name", "group_type", "required", "options"])
+                        edit_df = var_df[["group_name", "group_type", "required", "options"]].copy() if len(var_df) else pd.DataFrame(columns=["group_name", "group_type", "required", "options"])
+                        edited_variants = st.data_editor(
+                            edit_df,
+                            width="stretch",
+                            hide_index=True,
+                            num_rows="dynamic",
+                            column_config={
+                                "group_name": st.column_config.TextColumn("Variant / Modifier name"),
+                                "group_type": st.column_config.SelectboxColumn("Type", options=["single", "multi"]),
+                                "required": st.column_config.CheckboxColumn("Required"),
+                                "options": st.column_config.TextColumn("Options (separadas por comas)"),
+                            },
+                            key=f"var_editor_{selected_id}"
+                        )
+                        c1, c2 = st.columns(2)
+                        with c1:
+                            if st.button("Guardar variantes", key=f"save_vars_{selected_id}", width="stretch", type="primary"):
+                                edited_variants["product_id"] = selected_id
+                                save_product_variants(selected_id, edited_variants[["product_id", "group_name", "group_type", "required", "options"]])
+                                st.success("Variantes guardadas.")
+                                st.rerun()
+                        with c2:
+                            if st.button("Restaurar variantes base", key=f"reset_vars_{selected_id}", width="stretch"):
+                                defaults = create_default_variant_rows(selected_id, str(selected["tipo"]))
+                                save_product_variants(selected_id, pd.DataFrame(defaults))
+                                st.success("Variantes restauradas.")
+                                st.rerun()
+                        st.caption("Nota: para productos especiales como combo, flauta, agua, refresco y bolis, la app toma estas variantes para el popup de venta.")
+
+                    with t3:
+                        st.info("Stock no esta implementado todavia, pero deje esta pestaña para que el flujo se parezca mas a Kyte.")
+
+    with tab_equipo:
+        st.subheader("Miembros del equipo")
+        if TEAM_CONFIG_FILE.exists():
+            equipo_df = pd.read_csv(TEAM_CONFIG_FILE)
+        else:
+            equipo_df = pd.DataFrame({"empleado": DEFAULT_EMPLEADOS, "activo": [True] * len(DEFAULT_EMPLEADOS)})
+        if "activo" not in equipo_df.columns:
+            equipo_df["activo"] = True
+
+        edited_team = st.data_editor(
+            equipo_df,
+            width="stretch",
+            hide_index=True,
+            num_rows="dynamic",
+            column_config={
+                "empleado": st.column_config.TextColumn("Empleado"),
+                "activo": st.column_config.CheckboxColumn("Activo"),
+            },
+            key="editor_equipo_config"
+        )
+
+        c1, c2 = st.columns(2)
+        with c1:
+            if st.button("Guardar equipo", width="stretch", type="primary"):
+                save_team_config(edited_team)
+                st.success("Equipo guardado. El selector lateral se actualizara.")
+                st.rerun()
+
+        with c2:
+            if st.button("Restaurar equipo base", width="stretch"):
+                pd.DataFrame({"empleado": DEFAULT_EMPLEADOS, "activo": [True] * len(DEFAULT_EMPLEADOS)}).to_csv(TEAM_CONFIG_FILE, index=False, encoding="utf-8-sig")
+                st.success("Equipo base restaurado.")
+                st.rerun()
+
+
+# =========================
+# APP PRINCIPAL
+# =========================
+
+if LOGO_FILE.exists():
+    st.sidebar.image(str(LOGO_FILE), use_container_width=True)
+else:
+    st.sidebar.caption("Coloca tu logo en: assets/logo_flauteria.png")
+
+st.sidebar.title("La Flauteria")
+empleado = st.sidebar.selectbox("Empleado en turno", load_team_members())
+
+page = st.sidebar.radio(
+    "Seccion",
+    ["Ventas / POS", "Compras", "Analytics", "Corte de caja", "Gestion de pedidos", "Operacion", "Requisicion de compras", "Configuracion"],
+)
+
+if page == "Ventas / POS":
+    render_pos(empleado)
+elif page == "Compras":
+    render_compras(empleado)
+elif page == "Analytics":
+    render_analytics()
+elif page == "Corte de caja":
+    render_corte_caja(empleado)
+elif page == "Gestion de pedidos":
+    render_gestion_pedidos(empleado)
+elif page == "Operacion":
+    render_operacion(empleado)
+elif page == "Requisicion de compras":
+    render_requisicion(empleado)
+else:
+    render_configuracion()

@@ -1,0 +1,9 @@
+venv/
+.venv/
+__pycache__/
+*.py[cod]
+.streamlit/secrets.toml
+
+data/*.csv
+data/*.json
+diagnostico_flauteria.txt
