@@ -24,3 +24,47 @@ También puedes ejecutar `ABRIR_APP_FLAUTERIA_POS.bat`.
 - `feature/*`: cambios individuales.
 
 La carpeta `data/` contiene información operativa local y no debe subirla al repositorio.
+
+## Google Sheets en Streamlit Community Cloud
+
+En local, coloca la llave en `data/google_service_account.json` y define el destino en `data/config_google_sheets.json`; ambos archivos están excluidos de Git. La pestaña de conexión no se muestra en Compras.
+
+```json
+{
+  "enabled": true,
+  "sheet_id_or_url": "https://docs.google.com/spreadsheets/d/tu-sheet-id/edit",
+  "worksheet_name": "Compras_Proveedores"
+}
+```
+
+En Streamlit Community Cloud, abre **App settings → Secrets** y configura ambas secciones. Usa los valores de una llave de cuenta de servicio nueva; no guardes la llave en el repositorio ni la compartas por chat.
+
+```toml
+[auth]
+redirect_uri = "https://tu-app.streamlit.app/oauth2callback"
+cookie_secret = "genera-un-secreto-aleatorio-largo"
+client_id = "tu-oauth-client-id"
+client_secret = "tu-oauth-client-secret"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+
+[app_access]
+allowed_emails = ["duena@tu-dominio.com", "cajera@tu-dominio.com"]
+
+[gcp_service_account]
+type = "service_account"
+project_id = "tu-project-id"
+private_key_id = "tu-private-key-id"
+private_key = "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+client_email = "cuenta@tu-project-id.iam.gserviceaccount.com"
+client_id = "tu-client-id"
+token_uri = "https://oauth2.googleapis.com/token"
+
+[google_sheets]
+enabled = true
+sheet_id_or_url = "https://docs.google.com/spreadsheets/d/tu-sheet-id/edit"
+worksheet_name = "Compras_Proveedores"
+```
+
+Comparte la hoja con `client_email` como Editor. La cuenta de servicio escribe en Sheets; el inicio de sesión Google y `app_access.allowed_emails` limitan quién puede usar la app.
+
+Para habilitar el inicio de sesión, crea un **OAuth client ID** de tipo **Web application** en Google Cloud y agrega `https://tu-app.streamlit.app/oauth2callback` como **Authorized redirect URI**. Solo los correos de `app_access.allowed_emails` podrán entrar; al configurar credenciales de despliegue, la app bloquea el acceso hasta que existan ambas secciones.

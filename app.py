@@ -1063,34 +1063,84 @@ def add_item_to_purchase_catalog(producto, unidad_default="kg", proveedor_sugeri
         df = pd.concat([df, new_row], ignore_index=True)
     save_purchase_catalog(df)
 
+def get_streamlit_secret_section(name):
+    try:
+        return st.secrets[name]
+    except (FileNotFoundError, KeyError):
+        return None
+
+def has_streamlit_deployment_secrets():
+    return any(
+        get_streamlit_secret_section(section) is not None
+        for section in ("auth", "app_access", "gcp_service_account", "google_sheets")
+    )
+
+def require_streamlit_cloud_access():
+    if not has_streamlit_deployment_secrets():
+        return
+
+    auth_config = get_streamlit_secret_section("auth")
+    access_config = get_streamlit_secret_section("app_access")
+    if auth_config is None or access_config is None:
+        st.error(
+            "El acceso web esta bloqueado hasta configurar [auth] y [app_access] "
+            "en Streamlit secrets."
+        )
+        st.stop()
+
+    allowed_emails = access_config.get("allowed_emails", [])
+    if not isinstance(allowed_emails, list) or not allowed_emails:
+        st.error("Configura una lista no vacia app_access.allowed_emails en Streamlit secrets.")
+        st.stop()
+
+    if not st.user.is_logged_in:
+        st.title("La Flauteria POS")
+        st.info("Inicia sesion con una cuenta Google autorizada para usar la aplicacion.")
+        st.button("Iniciar sesion con Google", on_click=st.login)
+        st.stop()
+
+    user_email = str(st.user.get("email", "")).strip().lower()
+    allowed_emails = {str(email).strip().lower() for email in allowed_emails}
+    if user_email not in allowed_emails:
+        st.error("Tu cuenta Google no esta autorizada para usar esta aplicacion.")
+        st.button("Cerrar sesion", on_click=st.logout)
+        st.stop()
+
+    st.sidebar.caption(f"Sesion: {user_email}")
+    st.sidebar.button("Cerrar sesion", on_click=st.logout)
+
 def load_gsheets_config():
-    import json
     default_cfg = {
         "enabled": False,
         "sheet_id_or_url": "",
         "worksheet_name": "Compras_Proveedores",
     }
+    secret_cfg = get_streamlit_secret_section("google_sheets")
+    if secret_cfg is not None:
+        default_cfg.update(dict(secret_cfg))
+        return default_cfg
     if not GSHEETS_CONFIG_FILE.exists():
         return default_cfg
-    try:
-        with open(GSHEETS_CONFIG_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        default_cfg.update(data)
-    except Exception:
-        pass
+    import json
+    with open(GSHEETS_CONFIG_FILE, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict):
+        raise ValueError(f"Configuracion invalida en {GSHEETS_CONFIG_FILE}: se esperaba un objeto JSON.")
+    default_cfg.update(data)
     return default_cfg
 
-def save_gsheets_config(cfg):
-    import json
-    with open(GSHEETS_CONFIG_FILE, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
+def load_gsheets_credentials(Credentials, scopes):
+    service_account_info = get_streamlit_secret_section("gcp_service_account")
+    if service_account_info is not None:
+        return Credentials.from_service_account_info(dict(service_account_info), scopes=scopes)
+    if GSHEETS_CREDS_FILE.is_file():
+        return Credentials.from_service_account_file(str(GSHEETS_CREDS_FILE), scopes=scopes)
+    return None
 
 def get_gsheets_worksheet():
     cfg = load_gsheets_config()
     if not cfg.get("enabled") or not cfg.get("sheet_id_or_url", "").strip():
         return None, "Google Sheets no esta activado en la configuracion."
-    if not GSHEETS_CREDS_FILE.exists():
-        return None, "Falta el archivo data/google_service_account.json."
     try:
         import gspread
         from google.oauth2.service_account import Credentials
@@ -1102,7 +1152,12 @@ def get_gsheets_worksheet():
             "https://www.googleapis.com/auth/spreadsheets",
             "https://www.googleapis.com/auth/drive",
         ]
-        creds = Credentials.from_service_account_file(str(GSHEETS_CREDS_FILE), scopes=scopes)
+        creds = load_gsheets_credentials(Credentials, scopes)
+        if creds is None:
+            return None, (
+                "Faltan credenciales: configura `gcp_service_account` en Streamlit secrets "
+                "o coloca `data/google_service_account.json` para desarrollo local."
+            )
         client = gspread.authorize(creds)
         target = cfg["sheet_id_or_url"].strip()
         if target.startswith("http://") or target.startswith("https://"):
@@ -2043,11 +2098,10 @@ def render_compras(empleado):
     st.markdown('<div class="section-title">Compras de proveedores</div>', unsafe_allow_html=True)
     st.caption("Registro diario de mercancia recibida en caja. Calcula costo unitario automatico y guarda respaldo local + Google Sheets.")
 
-    tab_reg, tab_hist, tab_dicc, tab_gsheets = st.tabs([
+    tab_reg, tab_hist, tab_dicc = st.tabs([
         "Registrar compra",
         "Compras registradas",
         "Diccionario de productos",
-        "Conexion Google Sheets",
     ])
 
     catalog_df = load_purchase_catalog(include_inactive=False)
@@ -2261,65 +2315,6 @@ def render_compras(empleado):
             save_purchase_catalog(edited_cat)
             st.success("Diccionario de productos actualizado.")
             st.rerun()
-
-    with tab_gsheets:
-        st.subheader("Configuracion de Google Sheets")
-        st.markdown(
-            """
-            Para que cada compra se guarde automaticamente en tu hoja de calculo de Google:
-            1. Crea una hoja de calculo en Google Sheets (ej. **Compras La Flauteria**).
-            2. En Google Cloud Console, crea una **Cuenta de Servicio (Service Account)** con la API de Google Sheets habilitada y descarga su llave JSON.
-            3. Comparte tu Google Sheet con el correo `client_email` de esa cuenta de servicio con permiso de **Editor**.
-            4. Sube aqui el archivo JSON y pega el enlace o ID de tu Google Sheet.
-            """
-        )
-
-        cfg = load_gsheets_config()
-        creds_ok = GSHEETS_CREDS_FILE.exists()
-        if creds_ok:
-            st.success("Archivo de credenciales detectado: data/google_service_account.json")
-        else:
-            st.warning("Aun no se ha cargado el archivo JSON de credenciales (data/google_service_account.json).")
-
-        uploaded_json = st.file_uploader("Subir llave JSON de Google Service Account", type=["json"], key="uploader_gsheets_json")
-        if uploaded_json is not None:
-            GSHEETS_CREDS_FILE.write_bytes(uploaded_json.getvalue())
-            st.success("Credenciales JSON guardadas en data/google_service_account.json.")
-            st.rerun()
-
-        with st.form("form_gsheets_cfg"):
-            enabled = st.checkbox("Activar guardado automatico en Google Sheets", value=bool(cfg.get("enabled", False)))
-            sheet_url = st.text_input(
-                "URL o ID de Google Sheet",
-                value=cfg.get("sheet_id_or_url", ""),
-                placeholder="https://docs.google.com/spreadsheets/d/1ABCdEfGhIjKlMnOpQrStUvWxYz/edit",
-            )
-            ws_name = st.text_input(
-                "Nombre de la pestana (hoja) dentro del archivo",
-                value=cfg.get("worksheet_name", "Compras_Proveedores"),
-            )
-            col_gs1, col_gs2 = st.columns(2)
-            with col_gs1:
-                save_cfg_btn = st.form_submit_button("Guardar configuracion", type="primary", width="stretch")
-            with col_gs2:
-                test_cfg_btn = st.form_submit_button("Guardar y probar conexion", width="stretch")
-
-            if save_cfg_btn or test_cfg_btn:
-                new_cfg = {
-                    "enabled": enabled,
-                    "sheet_id_or_url": sheet_url.strip(),
-                    "worksheet_name": ws_name.strip() or "Compras_Proveedores",
-                }
-                save_gsheets_config(new_cfg)
-                if test_cfg_btn:
-                    ws, err = get_gsheets_worksheet()
-                    if ws is not None:
-                        st.success(f"Conexion exitosa con la pestana '{ws.title}' en Google Sheets.")
-                    else:
-                        st.error(err)
-                else:
-                    st.success("Configuracion de Google Sheets guardada.")
-
 
 # =========================
 # CONFIGURACION FASE 0
@@ -2543,6 +2538,8 @@ def render_configuracion():
 # =========================
 # APP PRINCIPAL
 # =========================
+
+require_streamlit_cloud_access()
 
 if LOGO_FILE.exists():
     st.sidebar.image(str(LOGO_FILE), use_container_width=True)
