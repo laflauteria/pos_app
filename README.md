@@ -43,6 +43,8 @@ La app conserva un respaldo local en `data/compras_proveedores.csv` y agrega reg
 
 En la tabla de **Compras registradas** puedes modificar los campos o borrar filas desde el menú de cada renglón y después pulsar **Guardar cambios**. Las ediciones y eliminaciones hechas ahí también se aplican a Google Sheets si el registro ya estaba sincronizado. Los cambios manuales hechos directamente en Sheets no se importan a la app. Las compras históricas anteriores al identificador de ticket se cuentan individualmente en el resumen por proveedor.
 
+En **Corte de caja**, primero confirma que registraste todas las compras del día. El gasto de caja registradora se calcula sumando las compras de esa fecha cuyo origen de pago es **Caja registradora**; las compras pagadas con **Surtido** no se descuentan. Captura la venta total, las ventas con terminal y transferencias, y el efectivo contado. La app calcula el efectivo esperado como inicio del día + venta total - terminal - transferencias - compras de caja registradora, y muestra el faltante o sobrante. Los cortes se guardan localmente y se envían a la pestaña `Cortes_Caja` del [Google Sheet de cortes](https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing), usando la cuenta de servicio de `gcp_service_account`. Comparte esa hoja con el correo `client_email` de la cuenta de servicio como Editor. Si falla la conexión, el corte queda pendiente y se puede reintentar desde la pestaña.
+
 En Streamlit Community Cloud, abre **App settings → Secrets** y configura ambas secciones. Usa los valores de una llave de cuenta de servicio nueva; no guardes la llave en el repositorio ni la compartas por chat.
 
 ```toml

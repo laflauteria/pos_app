@@ -32,6 +32,8 @@ PURCHASE_CATALOG_FILE = DATA_DIR / "catalogo_insumos_compras.csv"
 PURCHASE_SUPPLIERS_FILE = DATA_DIR / "catalogo_proveedores_compras.csv"
 GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
 GSHEETS_CONFIG_FILE = DATA_DIR / "config_google_sheets.json"
+CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing"
+CASH_CUTS_WORKSHEET_NAME = "Cortes_Caja"
 
 ASSETS_DIR = Path("assets")
 ASSETS_DIR.mkdir(exist_ok=True)
@@ -784,24 +786,66 @@ def add_expense(fecha_value, concepto, monto, tipo, empleado, nota):
     df.to_csv(EXPENSES_FILE, index=False, encoding="utf-8-sig")
 
 def load_cash_cuts():
-    cols = ["fecha_corte", "fecha_hora", "empleado", "dinero_inicial", "venta_total", "venta_efectivo",
-            "venta_transferencia", "venta_tarjeta", "gastos_caja", "efectivo_esperado",
-            "efectivo_contado", "sobrante_faltante", "nota"]
+    cols = [
+        "corte_id", "fecha_corte", "fecha_hora", "empleado", "colaborador",
+        "dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia",
+        "venta_tarjeta", "venta_terminal", "gastos_caja", "compras_caja_registradora",
+        "efectivo_esperado", "efectivo_contado", "sobrante_faltante", "nota",
+        "sincronizado_gsheets",
+    ]
     if not CASH_CUTS_FILE.exists():
         return pd.DataFrame(columns=cols)
     df = pd.read_csv(CASH_CUTS_FILE)
+    legacy_columns = set(df.columns)
     for col in cols:
         if col not in df.columns:
             df[col] = ""
+    if "colaborador" not in legacy_columns and "empleado" in legacy_columns:
+        df["colaborador"] = df["empleado"]
+    if "venta_terminal" not in legacy_columns and "venta_tarjeta" in legacy_columns:
+        df["venta_terminal"] = df["venta_tarjeta"]
+    if "sincronizado_gsheets" not in legacy_columns:
+        df["sincronizado_gsheets"] = "Si"
     for col in ["dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia", "venta_tarjeta",
-                "gastos_caja", "efectivo_esperado", "efectivo_contado", "sobrante_faltante"]:
+                "venta_terminal", "gastos_caja", "efectivo_esperado", "efectivo_contado",
+                "sobrante_faltante"]:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+    df["compras_caja_registradora"] = pd.to_numeric(
+        df["compras_caja_registradora"],
+        errors="coerce",
+    )
     return df
 
 def add_cash_cut(row):
     df = load_cash_cuts()
+    row = dict(row)
+    row.setdefault("sincronizado_gsheets", "No")
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
+    gs_ok, gs_msg = append_cash_cut_to_gsheets(row)
+    if gs_ok:
+        df.loc[df["corte_id"].astype(str) == str(row["corte_id"]), "sincronizado_gsheets"] = "Si"
+        df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
+    return gs_ok, gs_msg
+
+def sync_pending_cash_cuts_to_gsheets():
+    df = load_cash_cuts()
+    if df.empty:
+        return 0, "No hay cortes guardados para sincronizar."
+    pending = df["sincronizado_gsheets"].astype(str).str.strip().str.lower() != "si"
+    if not pending.any():
+        return 0, "No hay cortes pendientes de Google Sheets."
+    synced_count = 0
+    for idx in df.index[pending]:
+        row = df.loc[idx].to_dict()
+        gs_ok, gs_msg = append_cash_cut_to_gsheets(row)
+        if not gs_ok:
+            df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
+            return synced_count, gs_msg
+        df.at[idx, "sincronizado_gsheets"] = "Si"
+        synced_count += 1
+    df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
+    return synced_count, f"Se sincronizaron {synced_count} cortes a Google Sheets."
 
 def load_waste():
     cols = ["fecha_hora", "fecha", "tipo", "producto", "cantidad", "unidad", "empleado", "nota"]
@@ -1255,6 +1299,86 @@ def get_gsheets_worksheet():
         return ws, None
     except Exception as e:
         return None, f"Error conectando a Google Sheets: {e}"
+
+CASH_CUTS_SHEET_COLUMNS = [
+    "corte_id",
+    "fecha_corte",
+    "fecha_hora",
+    "colaborador",
+    "dinero_inicial",
+    "venta_total",
+    "venta_efectivo",
+    "venta_terminal",
+    "venta_transferencia",
+    "compras_caja_registradora",
+    "efectivo_esperado",
+    "efectivo_contado",
+    "sobrante_faltante",
+    "nota",
+]
+
+def get_cash_cuts_worksheet():
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+    except ImportError:
+        return None, "Faltan librerias gspread / google-auth."
+
+    try:
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = load_gsheets_credentials(Credentials, scopes)
+        if creds is None:
+            return None, (
+                "Faltan credenciales: configura `gcp_service_account` en Streamlit secrets "
+                "o coloca `data/google_service_account.json` para desarrollo local."
+            )
+        client = gspread.authorize(creds)
+        spreadsheet = client.open_by_url(CASH_CUTS_SHEET_URL)
+        try:
+            worksheet = spreadsheet.worksheet(CASH_CUTS_WORKSHEET_NAME)
+        except gspread.WorksheetNotFound:
+            worksheet = spreadsheet.add_worksheet(
+                title=CASH_CUTS_WORKSHEET_NAME,
+                rows=2000,
+                cols=len(CASH_CUTS_SHEET_COLUMNS),
+            )
+
+        header = [str(column).strip() for column in worksheet.row_values(1)]
+        if not header:
+            worksheet.append_row(CASH_CUTS_SHEET_COLUMNS, value_input_option="RAW")
+        else:
+            missing_columns = [column for column in CASH_CUTS_SHEET_COLUMNS if column not in header]
+            if missing_columns:
+                updated_header = header + missing_columns
+                if len(updated_header) > worksheet.col_count:
+                    worksheet.resize(cols=len(updated_header))
+                worksheet.update([updated_header], "A1", value_input_option="RAW")
+        return worksheet, None
+    except Exception as e:
+        return None, f"Error conectando a la hoja de cortes de caja: {e}"
+
+def append_cash_cut_to_gsheets(row_dict):
+    worksheet, err = get_cash_cuts_worksheet()
+    if worksheet is None:
+        return False, err
+    try:
+        header = [str(column).strip() for column in worksheet.row_values(1)]
+        values_by_column = dict(row_dict)
+        values_by_column["colaborador"] = row_dict.get("colaborador", row_dict.get("empleado", ""))
+        values_by_column["venta_terminal"] = row_dict.get("venta_terminal", row_dict.get("venta_tarjeta", 0))
+        corte_id = str(row_dict.get("corte_id", "")).strip()
+        if corte_id and "corte_id" in header:
+            existing_ids = worksheet.col_values(header.index("corte_id") + 1)[1:]
+            if corte_id in existing_ids:
+                return True, "El corte ya estaba guardado en Google Sheets."
+        values = [values_by_column.get(column) for column in header]
+        worksheet.append_row(values, value_input_option="USER_ENTERED")
+        return True, "Corte guardado en Google Sheets."
+    except Exception as e:
+        return False, f"Error escribiendo el corte en Google Sheets: {e}"
 
 def append_purchase_to_gsheets(row_dict):
     ws, err = get_gsheets_worksheet()
@@ -2075,105 +2199,173 @@ def render_analytics():
 
 def render_corte_caja(empleado):
     st.markdown('<div class="section-title">Corte de caja</div>', unsafe_allow_html=True)
+    st.info(
+        "Antes de llenar el corte, registra todas las compras del día en la pestaña Compras. "
+        "El gasto de caja registradora se calculará automáticamente con esos registros."
+    )
 
     fecha_corte = st.date_input("Fecha de corte", value=date.today())
     corte_ya_existe = cash_cut_exists(fecha_corte)
     if corte_ya_existe:
         st.warning("Ya existe un corte de caja guardado para esta fecha. No se permite guardar otro corte del mismo dia.")
 
-    df = load_orders(include_cancelled=False)
-    df_day = filter_orders_by_date(df, fecha_corte, fecha_corte)
-
-    gastos = load_expenses()
-    gastos_day = gastos[(gastos["fecha"] == fecha_corte) & (gastos["tipo"] == "Gasto de caja")].copy() if not gastos.empty else pd.DataFrame()
-
-    if df_day.empty:
-        venta_total = venta_efectivo = venta_transferencia = venta_tarjeta = 0
-        pedidos = 0
-    else:
-        order_table = make_order_level_table(df_day)
-        pedidos = order_table["pedido_id"].nunique()
-        venta_total = float(order_table["monto"].sum())
-        venta_efectivo = float(order_table[order_table["tipo_pago"] == "Efectivo"]["monto"].sum())
-        venta_transferencia = float(order_table[order_table["tipo_pago"] == "Transferencia"]["monto"].sum())
-        venta_tarjeta = float(order_table[order_table["tipo_pago"] == "Tarjeta"]["monto"].sum())
-
-    gastos_caja = float(gastos_day["monto"].sum()) if not gastos_day.empty else 0
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Venta total", money(venta_total))
-    k2.metric("Efectivo", money(venta_efectivo))
-    k3.metric("Transferencia", money(venta_transferencia))
-    k4.metric("Tarjeta", money(venta_tarjeta))
-
-    st.metric("Gastos de caja registrados", money(gastos_caja))
-
-    st.divider()
-    st.subheader("Registrar gasto de caja")
-    with st.form("form_gasto_caja"):
-        c1, c2, c3 = st.columns(3)
-        with c1:
-            concepto = st.selectbox("Concepto", ["Hielo", "Bolsas", "Servilletas", "Gas", "Proveedor", "Taxi", "Compra urgente", "Otro"])
-        with c2:
-            monto_gasto = st.number_input("Monto", min_value=0.0, value=0.0, step=10.0)
-        with c3:
-            nota_gasto = st.text_input("Nota")
-        if st.form_submit_button("Guardar gasto de caja", width="stretch", type="primary"):
-            if monto_gasto > 0:
-                add_expense(fecha_corte, concepto, monto_gasto, "Gasto de caja", empleado, nota_gasto)
-                st.success("Gasto guardado.")
-                st.rerun()
-            else:
-                st.warning("El monto debe ser mayor a cero.")
+    compras = load_purchases()
+    compras_dia = compras[compras["fecha_compra"] == fecha_corte].copy()
+    compras_caja = compras_dia[
+        compras_dia["forma_pago"].astype(str).str.strip().str.casefold() == "caja registradora".casefold()
+    ]
+    compras_caja_registradora = float(
+        pd.to_numeric(compras_caja["precio_total"], errors="coerce").fillna(0).sum()
+    )
+    compra_count_col, compra_cash_col = st.columns(2)
+    compra_count_col.metric("Compras registradas del día", len(compras_dia))
+    compra_cash_col.metric("Gastado de caja registradora", money(compras_caja_registradora))
+    if compras_dia.empty:
+        st.warning("No hay compras registradas para esta fecha. Regístralas primero o confirma que no hubo compras.")
 
     st.divider()
     st.subheader("Cerrar caja")
+    compras_confirmadas = st.checkbox(
+        "Confirmo que ya registré todas las compras de este día (o que no hubo compras).",
+        key=f"corte_compras_confirmadas_{fecha_corte.isoformat()}",
+    )
+    ventas_cols = st.columns(3)
+    with ventas_cols[0]:
+        dinero_inicial = st.number_input(
+            "Dinero al inicio del día en caja registradora",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"corte_inicio_{fecha_corte.isoformat()}",
+        )
+    with ventas_cols[1]:
+        venta_total = st.number_input(
+            "Venta total",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"corte_venta_total_{fecha_corte.isoformat()}",
+        )
+    with ventas_cols[2]:
+        venta_terminal = st.number_input(
+            "Venta con terminal",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"corte_venta_terminal_{fecha_corte.isoformat()}",
+        )
+    ventas_transferencias_col, efectivo_contado_col, _ = st.columns(3)
+    with ventas_transferencias_col:
+        venta_transferencia = st.number_input(
+            "Venta con transferencias",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"corte_venta_transferencia_{fecha_corte.isoformat()}",
+        )
+    with efectivo_contado_col:
+        efectivo_contado = st.number_input(
+            "Efectivo contado al cierre",
+            min_value=0.0,
+            value=0.0,
+            step=50.0,
+            key=f"corte_efectivo_contado_{fecha_corte.isoformat()}",
+        )
+    nota_corte = st.text_area("Nota del corte", key=f"corte_nota_{fecha_corte.isoformat()}")
 
-    with st.form("form_corte"):
-        dinero_inicial = st.number_input("Dinero al inicio del dia en caja registradora", min_value=0.0, value=0.0, step=50.0)
-        efectivo_contado = st.number_input("Efectivo contado al cierre", min_value=0.0, value=0.0, step=50.0)
-        nota_corte = st.text_area("Nota del corte")
-        efectivo_esperado = dinero_inicial + venta_efectivo - gastos_caja
-        sobrante_faltante = efectivo_contado - efectivo_esperado
-
-        st.info(f"Efectivo esperado: {money(efectivo_esperado)}")
-        if sobrante_faltante >= 0:
-            st.success(f"Sobrante: {money(sobrante_faltante)}")
-        else:
-            st.error(f"Faltante: {money(sobrante_faltante)}")
-
-        if st.form_submit_button("Guardar corte de caja", width="stretch", type="primary", disabled=corte_ya_existe):
-            row = {
-                "fecha_corte": fecha_corte.strftime("%Y-%m-%d"),
-                "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "empleado": empleado,
-                "dinero_inicial": dinero_inicial,
-                "venta_total": venta_total,
-                "venta_efectivo": venta_efectivo,
-                "venta_transferencia": venta_transferencia,
-                "venta_tarjeta": venta_tarjeta,
-                "gastos_caja": gastos_caja,
-                "efectivo_esperado": efectivo_esperado,
-                "efectivo_contado": efectivo_contado,
-                "sobrante_faltante": sobrante_faltante,
-                "nota": nota_corte,
-            }
-            add_cash_cut(row)
-            st.success("Corte guardado.")
-
-    st.divider()
-    st.subheader("Gastos de caja del dia")
-    if gastos_day.empty:
-        st.info("No hay gastos de caja registrados.")
+    ventas_no_cuadran = venta_terminal + venta_transferencia > venta_total
+    if ventas_no_cuadran:
+        st.error("La venta con terminal más la venta con transferencias no puede superar la venta total.")
+        efectivo_esperado = 0.0
+        sobrante_faltante = 0.0
     else:
-        st.dataframe(gastos_day, width="stretch", hide_index=True)
+        efectivo_esperado = (
+            dinero_inicial + venta_total - venta_terminal - venta_transferencia
+            - compras_caja_registradora
+        )
+        sobrante_faltante = efectivo_contado - efectivo_esperado
+        st.info(
+            f"Efectivo esperado = inicio del día + venta total - terminal - transferencias "
+            f"- gastos de caja: {money(efectivo_esperado)}"
+        )
+        if sobrante_faltante > 0:
+            st.success(f"Sobrante: {money(sobrante_faltante)}")
+        elif sobrante_faltante < 0:
+            st.error(f"Faltante: {money(abs(sobrante_faltante))}")
+        else:
+            st.success("La caja está cuadrada.")
+
+    if st.button(
+        "Guardar corte de caja",
+        width="stretch",
+        type="primary",
+        disabled=corte_ya_existe or not compras_confirmadas or ventas_no_cuadran,
+    ):
+        corte_id = f"CJ-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:8].upper()}"
+        row = {
+            "corte_id": corte_id,
+            "fecha_corte": fecha_corte.strftime("%Y-%m-%d"),
+            "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "empleado": empleado,
+            "colaborador": empleado,
+            "dinero_inicial": dinero_inicial,
+            "venta_total": venta_total,
+            "venta_efectivo": venta_total - venta_terminal - venta_transferencia,
+            "venta_terminal": venta_terminal,
+            "venta_tarjeta": venta_terminal,
+            "venta_transferencia": venta_transferencia,
+            "gastos_caja": compras_caja_registradora,
+            "compras_caja_registradora": compras_caja_registradora,
+            "efectivo_esperado": efectivo_esperado,
+            "efectivo_contado": efectivo_contado,
+            "sobrante_faltante": sobrante_faltante,
+            "nota": nota_corte,
+            "sincronizado_gsheets": "No",
+        }
+        gs_ok, gs_msg = add_cash_cut(row)
+        if gs_ok:
+            st.success(f"Corte guardado y sincronizado con Google Sheets. {gs_msg}")
+        else:
+            st.warning(f"El corte se guardó localmente, pero no se sincronizó con Google Sheets: {gs_msg}")
+        st.rerun()
 
     st.subheader("Cortes guardados")
     cortes = load_cash_cuts()
     if cortes.empty:
+        pendientes_count = 0
+    else:
+        pendientes_count = int(
+            (cortes["sincronizado_gsheets"].astype(str).str.strip().str.lower() != "si").sum()
+        )
+    if pendientes_count:
+        st.warning(f"Hay {pendientes_count} corte(s) pendientes de sincronizar con Google Sheets.")
+        if st.button("Reintentar sincronización de cortes", key="btn_sync_cortes_gsheets"):
+            synced_count, sync_msg = sync_pending_cash_cuts_to_gsheets()
+            if synced_count:
+                st.success(sync_msg)
+            else:
+                st.warning(sync_msg)
+            st.rerun()
+    if cortes.empty:
         st.info("No hay cortes guardados.")
     else:
-        st.dataframe(cortes.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+        display_columns = {
+            "fecha_corte": "Fecha",
+            "colaborador": "Colaborador",
+            "dinero_inicial": "Inicio de caja",
+            "venta_total": "Venta total",
+            "venta_terminal": "Venta con terminal",
+            "venta_transferencia": "Venta con transferencias",
+            "gastos_caja": "Gastos descontados de caja",
+            "efectivo_esperado": "Efectivo esperado",
+            "efectivo_contado": "Efectivo contado",
+            "sobrante_faltante": "Diferencia",
+            "nota": "Nota",
+        }
+        corte_display = cortes.sort_values("fecha_hora", ascending=False)[
+            list(display_columns)
+        ].rename(columns=display_columns)
+        st.dataframe(corte_display, width="stretch", hide_index=True)
 
 # =========================
 # GESTION DE PEDIDOS
