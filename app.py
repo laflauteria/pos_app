@@ -29,6 +29,7 @@ TEAM_CONFIG_FILE = DATA_DIR / "config_equipo.csv"
 PRODUCT_VARIANTS_FILE = DATA_DIR / "config_variantes.csv"
 PURCHASES_FILE = DATA_DIR / "compras_proveedores.csv"
 PURCHASE_CATALOG_FILE = DATA_DIR / "catalogo_insumos_compras.csv"
+PURCHASE_SUPPLIERS_FILE = DATA_DIR / "catalogo_proveedores_compras.csv"
 GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
 GSHEETS_CONFIG_FILE = DATA_DIR / "config_google_sheets.json"
 
@@ -937,7 +938,7 @@ def save_requisition_rows(rows):
 # COMPRAS DE PROVEEDORES & GOOGLE SHEETS
 # =========================
 
-PROVEEDORES_COMPRAS = [
+DEFAULT_PROVEEDORES_COMPRAS = [
     "Torres",
     "3B",
     "Java",
@@ -948,8 +949,10 @@ PROVEEDORES_COMPRAS = [
     "Panadería",
     "Materias primas",
     "Tortillería",
-    "Otro",
+    "Agua",
 ]
+
+OTRO_PROVEEDOR = "Otro"
 
 UNIDADES_MEDIDA_COMPRAS = [
     "kg",
@@ -1077,6 +1080,56 @@ def add_item_to_purchase_catalog(producto, unidad_default="kg", proveedor_sugeri
         }])
         df = pd.concat([df, new_row], ignore_index=True)
     save_purchase_catalog(df)
+
+def load_purchase_suppliers(include_inactive=False):
+    columns = ["proveedor", "activo"]
+    if not PURCHASE_SUPPLIERS_FILE.exists():
+        df = pd.DataFrame({
+            "proveedor": DEFAULT_PROVEEDORES_COMPRAS,
+            "activo": True,
+        })
+        df.to_csv(PURCHASE_SUPPLIERS_FILE, index=False, encoding="utf-8-sig")
+    else:
+        df = pd.read_csv(PURCHASE_SUPPLIERS_FILE)
+        for column in columns:
+            if column not in df.columns:
+                df[column] = True if column == "activo" else ""
+    df["proveedor"] = df["proveedor"].astype("string").fillna("").str.strip()
+    df["activo"] = df["activo"].apply(normalize_bool)
+    df = df[
+        (df["proveedor"] != "")
+        & (df["proveedor"].str.casefold() != OTRO_PROVEEDOR.casefold())
+    ].copy()
+    df["_proveedor_normalizado"] = df["proveedor"].str.casefold()
+    df = df.drop_duplicates(subset=["_proveedor_normalizado"], keep="first").drop(
+        columns=["_proveedor_normalizado"]
+    )
+    if not include_inactive:
+        df = df[df["activo"]].copy()
+    return df.sort_values("proveedor", key=lambda values: values.str.lower()).reset_index(drop=True)
+
+def save_purchase_suppliers(df):
+    clean = df.copy()
+    for column in ["proveedor", "activo"]:
+        if column not in clean.columns:
+            clean[column] = True if column == "activo" else ""
+    clean["proveedor"] = clean["proveedor"].astype("string").fillna("").str.strip()
+    clean = clean[clean["proveedor"] != ""].copy()
+    if clean.empty:
+        return False, "Agrega al menos un proveedor al diccionario."
+    if clean["proveedor"].str.casefold().eq(OTRO_PROVEEDOR.casefold()).any():
+        return False, f"{OTRO_PROVEEDOR} es una opción especial y no se agrega al diccionario."
+    if clean["proveedor"].str.casefold().duplicated().any():
+        return False, "Hay proveedores repetidos; usa un solo nombre para cada proveedor."
+    clean["activo"] = clean["activo"].apply(normalize_bool)
+    if not clean["activo"].any():
+        return False, "Activa al menos un proveedor para que aparezca en el formulario."
+    clean[["proveedor", "activo"]].to_csv(
+        PURCHASE_SUPPLIERS_FILE,
+        index=False,
+        encoding="utf-8-sig",
+    )
+    return True, "Diccionario de proveedores actualizado."
 
 def get_streamlit_secret_section(name):
     try:
@@ -1380,7 +1433,9 @@ def update_purchase(compra_id, updates):
     current.update(updates)
 
     proveedor = str(current["proveedor"]).strip()
-    if proveedor not in PROVEEDORES_COMPRAS:
+    all_supplier_names = load_purchase_suppliers(include_inactive=True)["proveedor"].tolist()
+    existing_proveedor = str(df.at[row_index, "proveedor"]).strip()
+    if proveedor not in all_supplier_names + [OTRO_PROVEEDOR] and proveedor != existing_proveedor:
         return False, "Selecciona un proveedor válido."
     proveedor_detalle = str(current["proveedor_detalle"]).strip()
     if proveedor == "Otro" and not proveedor_detalle:
@@ -2321,6 +2376,10 @@ def render_compras(empleado):
 
     catalog_df = load_purchase_catalog(include_inactive=False)
     full_catalog_df = load_purchase_catalog(include_inactive=True)
+    supplier_df = load_purchase_suppliers(include_inactive=True)
+    active_supplier_names = supplier_df.loc[supplier_df["activo"], "proveedor"].tolist()
+    supplier_options = active_supplier_names + [OTRO_PROVEEDOR]
+    all_supplier_names = supplier_df["proveedor"].tolist() + [OTRO_PROVEEDOR]
     productos_lista = catalog_df["producto"].tolist()
     unit_by_product = {
         str(row["producto"]): str(row["unidad_default"]).strip()
@@ -2336,13 +2395,14 @@ def render_compras(empleado):
         ]
     ))
     supplier_suggestion_options = list(dict.fromkeys(
-        PROVEEDORES_COMPRAS
+        supplier_options
         + [
             str(supplier).strip()
             for supplier in full_catalog_df["proveedor_sugerido"].tolist()
-            if str(supplier).strip() and str(supplier).strip() not in PROVEEDORES_COMPRAS
+            if str(supplier).strip() and str(supplier).strip() not in supplier_options
         ]
     ))
+    default_supplier_suggestion = supplier_options[0]
 
     with tab_reg:
         st.subheader("Nueva compra a proveedor")
@@ -2350,7 +2410,7 @@ def render_compras(empleado):
         with c_top1:
             fecha_compra = st.date_input("Fecha de compra", value=date.today(), key="compra_fecha")
         with c_top2:
-            proveedor = st.selectbox("Proveedor", PROVEEDORES_COMPRAS, key="compra_proveedor")
+            proveedor = st.selectbox("Proveedor", supplier_options, key="compra_proveedor")
         with c_top3:
             forma_pago = st.selectbox(
                 "Origen del pago",
@@ -2768,7 +2828,9 @@ def render_compras(empleado):
                     "fecha_compra": st.column_config.DateColumn("Fecha compra", required=True),
                     "proveedor": st.column_config.SelectboxColumn(
                         "Proveedor",
-                        options=PROVEEDORES_COMPRAS,
+                        options=list(dict.fromkeys(
+                            all_supplier_names + df_show["proveedor"].dropna().astype(str).tolist()
+                        )),
                         required=True,
                     ),
                     "proveedor_detalle": st.column_config.TextColumn("Nombre del proveedor"),
@@ -2837,7 +2899,11 @@ def render_compras(empleado):
             column_config={
                 "producto": st.column_config.TextColumn("Nombre estándar del producto", required=True),
                 "unidad_default": st.column_config.SelectboxColumn("Unidad habitual", options=unit_options, default="kg"),
-                "proveedor_sugerido": st.column_config.SelectboxColumn("Proveedor habitual", options=supplier_suggestion_options, default="Torres"),
+                "proveedor_sugerido": st.column_config.SelectboxColumn(
+                    "Proveedor habitual",
+                    options=supplier_suggestion_options,
+                    default=default_supplier_suggestion,
+                ),
                 "activo": st.column_config.CheckboxColumn("Activo", default=True),
             },
             key="editor_catalogo_compras",
@@ -2846,6 +2912,37 @@ def render_compras(empleado):
             save_purchase_catalog(edited_cat)
             st.success("Diccionario de productos actualizado.")
             st.rerun()
+
+        st.divider()
+        st.subheader("Diccionario de proveedores")
+        st.caption(
+            "Agrega o elimina filas, o desmarca Activo para ocultar un proveedor del selector; "
+            "pulsa Guardar cambios de proveedores para aplicar los cambios. "
+            f"{OTRO_PROVEEDOR} es una opción especial y se captura por separado."
+        )
+        edited_suppliers = st.data_editor(
+            supplier_df,
+            width="stretch",
+            hide_index=True,
+            num_rows="dynamic",
+            column_config={
+                "proveedor": st.column_config.TextColumn("Nombre del proveedor", required=True),
+                "activo": st.column_config.CheckboxColumn("Activo", default=True),
+            },
+            key="editor_catalogo_proveedores_compras",
+        )
+        if st.button(
+            "Guardar cambios de proveedores",
+            type="primary",
+            width="stretch",
+            key="btn_save_catalogo_proveedores",
+        ):
+            saved, message = save_purchase_suppliers(edited_suppliers)
+            if saved:
+                st.success(message)
+                st.rerun()
+            else:
+                st.error(message)
 
 # =========================
 # CONFIGURACION FASE 0
