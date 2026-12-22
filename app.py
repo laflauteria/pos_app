@@ -1,8 +1,11 @@
 
 import streamlit as st
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, time, timedelta
+from io import BytesIO
 from pathlib import Path
 import pandas as pd
+import re
+import unicodedata
 import uuid
 
 st.set_page_config(
@@ -24,6 +27,9 @@ EXPENSES_FILE = DATA_DIR / "gastos_caja.csv"
 CASH_CUTS_FILE = DATA_DIR / "cortes_caja.csv"
 WASTE_FILE = DATA_DIR / "mermas_sobrantes.csv"
 REQUISITIONS_FILE = DATA_DIR / "requisiciones_compras.csv"
+ATTENDANCE_FILE = DATA_DIR / "checador_entradas.csv"
+PRODUCTION_FILE = DATA_DIR / "produccion_diaria.csv"
+KYTE_RECIPE_FILE = DATA_DIR / "catalogo_gramajes_kyte.csv"
 PRODUCTS_CONFIG_FILE = DATA_DIR / "config_productos.csv"
 TEAM_CONFIG_FILE = DATA_DIR / "config_equipo.csv"
 PRODUCT_VARIANTS_FILE = DATA_DIR / "config_variantes.csv"
@@ -34,6 +40,11 @@ GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
 GSHEETS_CONFIG_FILE = DATA_DIR / "config_google_sheets.json"
 CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing"
 CASH_CUTS_WORKSHEET_NAME = "Cortes_Caja"
+PRODUCTION_SHEET_URL = "https://docs.google.com/spreadsheets/d/1W_KzdEWaquXj-0AV18xDzjhVw-n_i9JaDlMo1rVbTO8/edit?usp=sharing"
+PRODUCTION_WORKSHEET_NAME = "Produccion_Diaria"
+ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
+KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
+KYTE_SALES_FOLDER_ID = "18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2"
 
 ASSETS_DIR = Path("assets")
 ASSETS_DIR.mkdir(exist_ok=True)
@@ -81,6 +92,68 @@ DEFAULT_REQUISITION_ITEMS = [
 
 DEFAULT_EMPLEADOS = ["Daniela", "Judith R", "Ana", "Judith D", "Andrés", "Joice", "Laura"]
 LEGACY_DEFAULT_EMPLEADOS = ["Admin", "Marylin", "Victor", "Naomi", "Daniela"]
+
+WASTE_PRODUCTS = [
+    "Salsa de flautas",
+    "Salsa suiza",
+    "Salsa de enchiladas",
+    "Tortilla para flautas",
+    "Tortilla normal",
+    "Guiso de pollo",
+    "Guiso de papa",
+    "Guiso de cochinita",
+    "Guiso de birria",
+    "Guiso de tinga",
+    "Otro",
+]
+WASTE_DEFAULT_UNITS = {
+    "Salsa de flautas": "litros",
+    "Salsa suiza": "litros",
+    "Salsa de enchiladas": "litros",
+    "Tortilla para flautas": "piezas",
+    "Tortilla normal": "piezas",
+    "Guiso de pollo": "kg",
+    "Guiso de papa": "kg",
+    "Guiso de cochinita": "kg",
+    "Guiso de birria": "kg",
+    "Guiso de tinga": "kg",
+    "Otro": "kg",
+}
+WASTE_UNITS = ["kg", "g", "litros", "ml", "piezas", "bolsas", "unidades"]
+
+PRODUCTION_ITEMS = [
+    {"producto": "Birria", "unidad": "kg"},
+    {"producto": "Pollo preparado", "unidad": "kg"},
+    {"producto": "Tinga", "unidad": "kg"},
+    {"producto": "Papa con chorizo", "unidad": "kg"},
+    {"producto": "Cochinita pibil", "unidad": "kg"},
+    {"producto": "Salsa verde para flauta", "unidad": "litros"},
+    {"producto": "Salsa suiza", "unidad": "litros"},
+    {"producto": "Salsa para enchilada", "unidad": "litros"},
+    {"producto": "Carne para enchiladas", "unidad": "kg"},
+    {"producto": "Agua", "unidad": "litros"},
+]
+
+DEFAULT_KYTE_RECIPES = [
+    {"producto_final": "Flauta de pollo", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 55, "unidad_consumo": "g"},
+    {"producto_final": "Flauta de pollo", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
+    {"producto_final": "Flauta de papa", "insumo_preparado": "Papa con chorizo", "cantidad_por_unidad": 55, "unidad_consumo": "g"},
+    {"producto_final": "Flauta de papa", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
+    {"producto_final": "Flauta de cochinita", "insumo_preparado": "Cochinita pibil", "cantidad_por_unidad": 55, "unidad_consumo": "g"},
+    {"producto_final": "Flauta de cochinita", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
+    {"producto_final": "Flauta de tinga", "insumo_preparado": "Tinga", "cantidad_por_unidad": 55, "unidad_consumo": "g"},
+    {"producto_final": "Flauta de tinga", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
+    {"producto_final": "Flauta de queso", "insumo_preparado": "Queso", "cantidad_por_unidad": 45, "unidad_consumo": "g"},
+    {"producto_final": "Flauta de queso", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
+    {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Totopos", "cantidad_por_unidad": 120, "unidad_consumo": "g"},
+    {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 80, "unidad_consumo": "g"},
+    {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Salsa suiza", "cantidad_por_unidad": 240, "unidad_consumo": "ml"},
+    {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Queso", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Totopos", "cantidad_por_unidad": 90, "unidad_consumo": "g"},
+    {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 90, "unidad_consumo": "g"},
+    {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Salsa suiza", "cantidad_por_unidad": 200, "unidad_consumo": "ml"},
+    {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Queso", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+]
 
 SABORES_FLAUTA = ["Pollo", "Papa con chorizo", "Tinga", "Cochinita pibil", "Queso"]
 SABORES_AGUA = ["Fresa", "Maracuya con mango", "Horchata", "Pepino limon", "Mango", "Jamaica", "Tamarindo"]
@@ -565,6 +638,268 @@ def get_item_analytics_counts(item):
 
     return counts
 
+def normalize_kyte_text(value):
+    normalized = unicodedata.normalize("NFKD", str(value or ""))
+    normalized = "".join(char for char in normalized if not unicodedata.combining(char))
+    return re.sub(r"\s+", " ", normalized).strip().lower()
+
+def identify_kyte_column(columns, candidates):
+    normalized = {normalize_kyte_text(column).replace("_", " "): column for column in columns}
+    for candidate in candidates:
+        if candidate in normalized:
+            return normalized[candidate]
+    return None
+
+def classify_kyte_item(item_description):
+    normalized = normalize_kyte_text(item_description)
+    if "combo" in normalized:
+        return "Combos", "Combo", ""
+    if "quesabirria" in normalized:
+        return "Quesabirrias", "Quesabirrias", ""
+    if "guajolota" in normalized:
+        return "Guajolotas", "Guajolotas", ""
+    if "enfrijolada" in normalized:
+        return "Enfrijoladas", "Enfrijoladas", ""
+    if "enchilada" in normalized and "suiza" in normalized:
+        return "Enchiladas suizas", "Enchiladas suizas", ""
+    if "enchilada" in normalized:
+        return "Enchiladas", "Enchiladas", ""
+    if "torta" in normalized and "chilaquil" in normalized:
+        return "Tortas de chilaquiles", "Torta de chilaquiles", ""
+    if "chilaquil" in normalized:
+        product = "Chilaquiles suizos" if "suizo" in normalized else str(item_description).strip()
+        return "Chilaquiles", product, ""
+    if "sope" in normalized:
+        return "Sopes", "Sopes", ""
+    if "torta" in normalized:
+        return "Tortas", "Tortas", ""
+    if "flauta" in normalized:
+        flavor = ""
+        if "cochinita" in normalized:
+            flavor = "cochinita"
+        elif "tinga" in normalized:
+            flavor = "tinga"
+        elif "queso" in normalized:
+            flavor = "queso"
+        elif "papa" in normalized:
+            flavor = "papa"
+        elif "pollo" in normalized:
+            flavor = "pollo"
+        elif "birria" in normalized:
+            flavor = "birria"
+        product = f"Flauta de {flavor}" if flavor else "Flauta sin clasificar"
+        return "Flautas individuales", product, flavor
+    if "agua" in normalized:
+        return "Aguas", "Agua", ""
+    if "boli" in normalized:
+        return "Bolis", "Bolis", ""
+    if "refresco" in normalized:
+        return "Refrescos", "Refrescos", ""
+    if "cafe" in normalized:
+        return "Cafés", "Cafés", ""
+    if "birria" in normalized:
+        return "Birria", "Birria", ""
+    return "Otros", str(item_description).strip(), ""
+
+def get_combo_flute_products(item_description, quantity):
+    normalized = normalize_kyte_text(item_description)
+    flavors = []
+    for token, product in [
+        ("cochinita", "Flauta de cochinita"),
+        ("tinga", "Flauta de tinga"),
+        ("queso", "Flauta de queso"),
+        ("papa", "Flauta de papa"),
+        ("pollo", "Flauta de pollo"),
+        ("birria", "Flauta de birria"),
+    ]:
+        if token in normalized:
+            flavors.append(product)
+    if len(flavors) == 1:
+        flavors.append(flavors[0])
+    if len(flavors) >= 2:
+        return [(product, int(quantity)) for product in flavors[:2]]
+    return [("Flauta sin clasificar", int(quantity) * 2)]
+
+def parse_kyte_csv_bytes(csv_bytes):
+    dataframe = None
+    for encoding in ("utf-8-sig", "cp1252", "utf-16"):
+        try:
+            dataframe = pd.read_csv(
+                BytesIO(csv_bytes),
+                encoding=encoding,
+                sep=None,
+                engine="python",
+            )
+            break
+        except (UnicodeDecodeError, pd.errors.ParserError, pd.errors.EmptyDataError):
+            continue
+    if dataframe is None or dataframe.empty:
+        raise ValueError("El CSV de Kyte está vacío o no se pudo leer.")
+
+    items_column = identify_kyte_column(
+        dataframe.columns,
+        ["items description", "item description", "items", "description"],
+    )
+    date_column = identify_kyte_column(
+        dataframe.columns,
+        [
+            "date", "datetime", "date time", "created at", "created date",
+            "date created", "transaction date", "sale date", "order date",
+            "closing date", "created", "fecha", "fecha hora", "fecha/hora",
+            "fecha de venta", "fecha de creacion", "fecha de cierre",
+        ],
+    )
+    if not items_column:
+        raise ValueError(
+            "No encontré la columna Items Description. Columnas del CSV: "
+            + ", ".join(str(column) for column in dataframe.columns)
+        )
+    if not date_column:
+        raise ValueError(
+            "No encontré la columna de fecha de venta. Columnas del CSV: "
+            + ", ".join(str(column) for column in dataframe.columns)
+        )
+
+    ticket_column = identify_kyte_column(
+        dataframe.columns,
+        ["ticket id", "ticket number", "order id", "order number", "receipt", "folio", "id"],
+    )
+    parsed_dates = pd.to_datetime(dataframe[date_column], errors="coerce", dayfirst=True)
+    item_pattern = re.compile(
+        r"(?:^|,\s*)(\d+)\s*[x×]\s*(.*?)(?=,\s*\d+\s*[x×]\s*|$)",
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    sales_rows = []
+    component_rows = []
+    parse_errors = []
+
+    for row_index, row in dataframe.iterrows():
+        sale_date = parsed_dates.iloc[row_index]
+        if pd.isna(sale_date):
+            parse_errors.append(f"Fila {row_index + 2}: no se reconoció la fecha.")
+            continue
+        ticket_id = (
+            str(row[ticket_column]).strip()
+            if ticket_column and pd.notna(row[ticket_column])
+            else f"Fila {row_index + 2}"
+        )
+        raw_description = row[items_column]
+        description = "" if pd.isna(raw_description) else str(raw_description).strip()
+        matches = list(item_pattern.finditer(description))
+        if not matches and description:
+            parse_errors.append(f"Ticket {ticket_id}: no se pudo interpretar “{description}”.")
+            continue
+
+        for match in matches:
+            quantity = int(match.group(1))
+            item_description = match.group(2).strip()
+            category, product, flavor = classify_kyte_item(item_description)
+            sales_rows.append({
+                "fecha": sale_date.date(),
+                "ticket_id": ticket_id,
+                "producto_final": product,
+                "categoria": category,
+                "sabor": flavor,
+                "cantidad": quantity,
+                "descripcion_original": item_description,
+            })
+
+            if category == "Combos":
+                for component_product, component_quantity in get_combo_flute_products(
+                    item_description,
+                    quantity,
+                ):
+                    component_rows.append({
+                        "fecha": sale_date.date(),
+                        "ticket_id": ticket_id,
+                        "producto_final": component_product,
+                        "cantidad": component_quantity,
+                    })
+                component_rows.append({
+                    "fecha": sale_date.date(),
+                    "ticket_id": ticket_id,
+                    "producto_final": "Agua",
+                    "cantidad": quantity,
+                })
+            elif category == "Flautas individuales" and product == "Flauta sin clasificar":
+                component_rows.append({
+                    "fecha": sale_date.date(),
+                    "ticket_id": ticket_id,
+                    "producto_final": product,
+                    "cantidad": quantity,
+                })
+            else:
+                component_rows.append({
+                    "fecha": sale_date.date(),
+                    "ticket_id": ticket_id,
+                    "producto_final": product,
+                    "cantidad": quantity,
+                })
+
+    return pd.DataFrame(sales_rows), pd.DataFrame(component_rows), parse_errors
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_kyte_csv_from_drive():
+    try:
+        from google.auth.transport.requests import AuthorizedSession
+        from google.auth.exceptions import GoogleAuthError
+        from google.oauth2.service_account import Credentials
+        from requests.exceptions import RequestException
+    except ImportError as error:
+        raise RuntimeError("Faltan librerías para leer Google Drive.") from error
+
+    credentials = load_gsheets_credentials(
+        Credentials,
+        ["https://www.googleapis.com/auth/drive.readonly"],
+    )
+    if credentials is None:
+        raise RuntimeError(
+            "Configura la cuenta de servicio de Google en Streamlit secrets para leer el CSV."
+        )
+    session = AuthorizedSession(credentials)
+    api_url = "https://www.googleapis.com/drive/v3/files"
+    files = []
+    page_token = None
+    try:
+        while True:
+            params = {
+                "q": f"'{KYTE_SALES_FOLDER_ID}' in parents and trashed = false",
+                "fields": "nextPageToken,files(id,name,mimeType,modifiedTime)",
+                "pageSize": 1000,
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            response = session.get(api_url, params=params, timeout=30)
+            response.raise_for_status()
+            listing = response.json()
+            files.extend(listing.get("files", []))
+            page_token = listing.get("nextPageToken")
+            if not page_token:
+                break
+
+        csv_files = [item for item in files if str(item.get("name", "")).lower().endswith(".csv")]
+        if len(csv_files) != 1:
+            raise RuntimeError(
+                f"Se esperaba un solo CSV en la carpeta de Kyte y se encontraron {len(csv_files)}."
+            )
+        source_file = csv_files[0]
+        download = session.get(
+            f"{api_url}/{source_file['id']}",
+            params={"alt": "media"},
+            timeout=60,
+        )
+        download.raise_for_status()
+        return download.content, source_file["name"], source_file.get("modifiedTime", "")
+    except (RequestException, GoogleAuthError) as error:
+        raise RuntimeError(
+            "No se pudo acceder a la carpeta o descargar el CSV. Comparte la carpeta de Drive "
+            "con la cuenta de servicio de la app como Lector."
+        ) from error
+    except ValueError as error:
+        raise RuntimeError(f"Drive devolvió una respuesta inválida: {error}") from error
+
 def build_ticket_cliente(order_id, customer_name, payment_method, order_type, cart, total, empleado):
     now = datetime.now()
     lines = [
@@ -902,13 +1237,244 @@ def add_waste(fecha_value, tipo, producto, cantidad, unidad, empleado, nota):
         "fecha": fecha_value.strftime("%Y-%m-%d"),
         "tipo": tipo,
         "producto": producto,
-        "cantidad": float(cantidad),
+        "cantidad": int(cantidad),
         "unidad": unidad,
         "empleado": empleado,
         "nota": nota,
     }
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     df.to_csv(WASTE_FILE, index=False, encoding="utf-8-sig")
+
+def load_local_records(file_path, columns):
+    if not file_path.exists():
+        return pd.DataFrame(columns=columns)
+    dataframe = pd.read_csv(file_path)
+    for column in columns:
+        if column not in dataframe.columns:
+            dataframe[column] = ""
+    return dataframe[columns].copy()
+
+@st.cache_data(ttl=60, show_spinner=False)
+def read_production_sheet_records():
+    worksheet, error = get_production_worksheet()
+    if error:
+        return [], error
+    try:
+        return worksheet.get_all_records(), None
+    except Exception as error:
+        return [], f"Error leyendo la hoja de producción: {error}"
+
+@st.cache_data(ttl=60, show_spinner=False)
+def read_attendance_sheet_records():
+    worksheet, error = get_attendance_worksheet()
+    if error:
+        return [], error
+    try:
+        return worksheet.get_all_records(), None
+    except Exception as error:
+        return [], f"Error leyendo la hoja de checador: {error}"
+
+@st.cache_data(ttl=60, show_spinner=False)
+def read_kyte_recipe_sheet_records():
+    worksheet, error = get_kyte_recipes_worksheet()
+    if error:
+        return [], error
+    try:
+        return worksheet.get_all_records(), None
+    except Exception as error:
+        return [], f"Error leyendo el catálogo de gramajes: {error}"
+
+def combine_local_and_sheet_records(local_dataframe, sheet_records, key_column, columns):
+    sheet_dataframe = pd.DataFrame(sheet_records)
+    for dataframe in (local_dataframe, sheet_dataframe):
+        for column in columns:
+            if column not in dataframe.columns:
+                dataframe[column] = ""
+    combined = pd.concat(
+        [sheet_dataframe[columns], local_dataframe[columns]],
+        ignore_index=True,
+    )
+    combined = combined.drop_duplicates(subset=[key_column], keep="last")
+    return combined[columns]
+
+def load_production():
+    columns = PRODUCTION_SHEET_COLUMNS
+    local = load_local_records(PRODUCTION_FILE, columns)
+    records, error = read_production_sheet_records()
+    dataframe = combine_local_and_sheet_records(
+        local,
+        records,
+        "produccion_id",
+        columns,
+    )
+    if not dataframe.empty:
+        dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+        dataframe["cantidad"] = pd.to_numeric(dataframe["cantidad"], errors="coerce").fillna(0)
+    return dataframe, error
+
+def load_attendance():
+    columns = ATTENDANCE_SHEET_COLUMNS
+    local = load_local_records(ATTENDANCE_FILE, columns)
+    records, error = read_attendance_sheet_records()
+    dataframe = combine_local_and_sheet_records(
+        local,
+        records,
+        "registro_id",
+        columns,
+    )
+    if not dataframe.empty:
+        dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+    return dataframe, error
+
+def column_number_to_letters(column_number):
+    letters = ""
+    while column_number:
+        column_number, remainder = divmod(column_number - 1, 26)
+        letters = chr(65 + remainder) + letters
+    return letters
+
+def upsert_records_to_worksheet(worksheet, records, key_column):
+    values = worksheet.get_all_values()
+    headers = [str(value).strip() for value in (values[0] if values else [])]
+    if key_column not in headers:
+        raise ValueError(f"No existe la columna {key_column} en la hoja.")
+    key_index = headers.index(key_column)
+    last_column = column_number_to_letters(len(headers))
+    existing_rows = {
+        str(row[key_index]).strip(): row_number
+        for row_number, row in enumerate(values[1:], start=2)
+        if len(row) > key_index and str(row[key_index]).strip()
+    }
+    updates = []
+    additions = []
+    for record in records:
+        row = [record.get(header, "") for header in headers]
+        existing_row = existing_rows.get(str(record.get(key_column, "")).strip())
+        if existing_row:
+            updates.append({
+                "range": f"A{existing_row}:{last_column}{existing_row}",
+                "values": [row],
+            })
+        else:
+            additions.append(row)
+    if updates:
+        worksheet.batch_update(updates, value_input_option="RAW")
+    if additions:
+        worksheet.append_rows(additions, value_input_option="RAW")
+
+def save_production_day(fecha_produccion, quantities, registrado_por):
+    dataframe = load_local_records(PRODUCTION_FILE, PRODUCTION_SHEET_COLUMNS)
+    dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+    day_key = fecha_produccion.isoformat()
+    dataframe = dataframe[dataframe["fecha"] != fecha_produccion].copy()
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    records = []
+    for item in PRODUCTION_ITEMS:
+        product = item["producto"]
+        records.append({
+            "produccion_id": f"{day_key}|{product}",
+            "fecha": day_key,
+            "producto_preparado": product,
+            "cantidad": int(quantities.get(product, 0)),
+            "unidad": item["unidad"],
+            "registrado_por": registrado_por,
+            "fecha_hora_registro": timestamp,
+        })
+    dataframe = pd.concat([dataframe, pd.DataFrame(records)], ignore_index=True)
+    dataframe.to_csv(PRODUCTION_FILE, index=False, encoding="utf-8-sig")
+    worksheet, error = get_production_worksheet()
+    if error:
+        return False, f"Producción guardada localmente, pero no se sincronizó: {error}"
+    try:
+        upsert_records_to_worksheet(worksheet, records, "produccion_id")
+        read_production_sheet_records.clear()
+        return True, "Producción guardada y sincronizada con Google Sheets."
+    except Exception as error:
+        return False, f"Producción guardada localmente, pero falló la sincronización: {error}"
+
+def parse_time_value(value, default_value):
+    if isinstance(value, time):
+        return value
+    try:
+        return datetime.strptime(str(value).strip()[:5], "%H:%M").time()
+    except (TypeError, ValueError):
+        return default_value
+
+def save_attendance_record(fecha_value, colaborador, hora_entrada, hora_salida, registrado_por):
+    dataframe = load_local_records(ATTENDANCE_FILE, ATTENDANCE_SHEET_COLUMNS)
+    dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+    record_id = f"{fecha_value.isoformat()}|{colaborador}"
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    record = {
+        "registro_id": record_id,
+        "fecha": fecha_value.isoformat(),
+        "colaborador": colaborador,
+        "hora_entrada": hora_entrada.strftime("%H:%M"),
+        "hora_salida": hora_salida.strftime("%H:%M"),
+        "registrado_por": registrado_por,
+        "fecha_hora_registro": timestamp,
+    }
+    dataframe = dataframe[dataframe["registro_id"].astype(str) != record_id].copy()
+    dataframe = pd.concat([dataframe, pd.DataFrame([record])], ignore_index=True)
+    dataframe.to_csv(ATTENDANCE_FILE, index=False, encoding="utf-8-sig")
+    worksheet, error = get_attendance_worksheet()
+    if error:
+        return False, f"Checador guardado localmente, pero no se sincronizó: {error}"
+    try:
+        upsert_records_to_worksheet(worksheet, [record], "registro_id")
+        read_attendance_sheet_records.clear()
+        return True, "Entrada y salida guardadas y sincronizadas con Google Sheets."
+    except Exception as error:
+        return False, f"Checador guardado localmente, pero falló la sincronización: {error}"
+
+def load_kyte_recipes():
+    columns = ["producto_final", "insumo_preparado", "cantidad_por_unidad", "unidad_consumo"]
+    sheet_records, _ = read_kyte_recipe_sheet_records()
+    if sheet_records:
+        dataframe = pd.DataFrame(sheet_records)
+    elif KYTE_RECIPE_FILE.exists():
+        dataframe = pd.read_csv(KYTE_RECIPE_FILE)
+    else:
+        dataframe = pd.DataFrame(DEFAULT_KYTE_RECIPES, columns=columns)
+    for column in columns:
+        if column not in dataframe.columns:
+            dataframe[column] = ""
+    dataframe = dataframe[columns]
+    dataframe["cantidad_por_unidad"] = pd.to_numeric(
+        dataframe["cantidad_por_unidad"],
+        errors="coerce",
+    ).fillna(0)
+    return dataframe
+
+def save_kyte_recipes(dataframe):
+    columns = ["producto_final", "insumo_preparado", "cantidad_por_unidad", "unidad_consumo"]
+    cleaned = dataframe[columns].copy()
+    cleaned["producto_final"] = cleaned["producto_final"].fillna("").astype(str).str.strip()
+    cleaned["insumo_preparado"] = cleaned["insumo_preparado"].fillna("").astype(str).str.strip()
+    cleaned["cantidad_por_unidad"] = pd.to_numeric(
+        cleaned["cantidad_por_unidad"],
+        errors="coerce",
+    ).fillna(0)
+    cleaned["unidad_consumo"] = cleaned["unidad_consumo"].fillna("").astype(str).str.strip()
+    cleaned = cleaned[
+        (cleaned["producto_final"] != "")
+        & (cleaned["insumo_preparado"] != "")
+        & (cleaned["cantidad_por_unidad"] > 0)
+        & (cleaned["unidad_consumo"] != "")
+    ]
+    cleaned.to_csv(KYTE_RECIPE_FILE, index=False, encoding="utf-8-sig")
+    worksheet, error = get_kyte_recipes_worksheet()
+    if error:
+        return False, f"Catálogo guardado localmente, pero no se sincronizó: {error}"
+    try:
+        worksheet.clear()
+        rows = [KYTE_RECIPE_SHEET_COLUMNS]
+        rows.extend(cleaned[KYTE_RECIPE_SHEET_COLUMNS].values.tolist())
+        worksheet.update(rows, "A1", value_input_option="RAW")
+        read_kyte_recipe_sheet_records.clear()
+        return True, "Catálogo de gramajes guardado y sincronizado con Google Sheets."
+    except Exception as error:
+        return False, f"Catálogo guardado localmente, pero falló la sincronización: {error}"
 
 def get_period_dates(filter_option):
     today = date.today()
@@ -1284,6 +1850,82 @@ def load_gsheets_credentials(Credentials, scopes):
     if GSHEETS_CREDS_FILE.is_file():
         return Credentials.from_service_account_file(str(GSHEETS_CREDS_FILE), scopes=scopes)
     return None
+
+PRODUCTION_SHEET_COLUMNS = [
+    "produccion_id", "fecha", "producto_preparado", "cantidad", "unidad",
+    "registrado_por", "fecha_hora_registro",
+]
+ATTENDANCE_SHEET_COLUMNS = [
+    "registro_id", "fecha", "colaborador", "hora_entrada", "hora_salida",
+    "registrado_por", "fecha_hora_registro",
+]
+KYTE_RECIPE_SHEET_COLUMNS = [
+    "producto_final", "insumo_preparado", "cantidad_por_unidad", "unidad_consumo",
+]
+
+def get_named_gsheets_worksheet(sheet_url, worksheet_name, columns):
+    try:
+        import gspread
+        from google.oauth2.service_account import Credentials
+    except ImportError:
+        return None, "Faltan librerias gspread / google-auth."
+
+    try:
+        scopes = [
+            "https://www.googleapis.com/auth/spreadsheets",
+            "https://www.googleapis.com/auth/drive",
+        ]
+        creds = load_gsheets_credentials(Credentials, scopes)
+        if creds is None:
+            return None, (
+                "Faltan credenciales: configura `gcp_service_account` en Streamlit secrets "
+                "o coloca `data/google_service_account.json` para desarrollo local."
+            )
+        client = gspread.authorize(creds)
+        spreadsheet = client.open_by_url(sheet_url)
+        try:
+            worksheet = spreadsheet.worksheet(worksheet_name)
+        except gspread.WorksheetNotFound:
+            worksheet = spreadsheet.add_worksheet(
+                title=worksheet_name,
+                rows=2000,
+                cols=len(columns),
+            )
+
+        header = [str(column).strip() for column in worksheet.row_values(1)]
+        if not header:
+            worksheet.append_row(columns, value_input_option="RAW")
+        else:
+            missing_columns = [column for column in columns if column not in header]
+            if missing_columns:
+                updated_header = header + missing_columns
+                if len(updated_header) > worksheet.col_count:
+                    worksheet.resize(cols=len(updated_header))
+                worksheet.update([updated_header], "A1", value_input_option="RAW")
+        return worksheet, None
+    except Exception as error:
+        return None, f"Error conectando a {worksheet_name} en Google Sheets: {error}"
+
+def get_production_worksheet():
+    return get_named_gsheets_worksheet(
+        PRODUCTION_SHEET_URL,
+        PRODUCTION_WORKSHEET_NAME,
+        PRODUCTION_SHEET_COLUMNS,
+    )
+
+def get_attendance_worksheet():
+    return get_named_gsheets_worksheet(
+        PRODUCTION_SHEET_URL,
+        ATTENDANCE_WORKSHEET_NAME,
+        ATTENDANCE_SHEET_COLUMNS,
+    )
+
+def get_kyte_recipes_worksheet():
+    return get_named_gsheets_worksheet(
+        PRODUCTION_SHEET_URL,
+        KYTE_RECIPES_WORKSHEET_NAME,
+        KYTE_RECIPE_SHEET_COLUMNS,
+    )
 
 def get_gsheets_worksheet():
     cfg = load_gsheets_config()
@@ -2120,148 +2762,431 @@ def render_pos(empleado):
                 st.info("Todavia no hay ticket.")
 
 # =========================
-# VISTA ANALYTICS
+# VENTAS KYTE: ANALYTICS Y PRODUCCION SUGERIDA
 # =========================
 
+def filter_kyte_by_dates(dataframe, start_date, end_date):
+    if dataframe.empty:
+        return dataframe.copy()
+    return dataframe[
+        (dataframe["fecha"] >= start_date)
+        & (dataframe["fecha"] <= end_date)
+    ].copy()
+
+def normalize_recipe_unit(unit):
+    normalized = normalize_kyte_text(unit)
+    if normalized in ("l", "lt", "litro", "litros"):
+        return "L"
+    if normalized in ("ml", "mililitro", "mililitros"):
+        return "ml"
+    if normalized in ("kg", "kilo", "kilos", "kilogramo", "kilogramos"):
+        return "kg"
+    if normalized in ("g", "gr", "gramo", "gramos"):
+        return "g"
+    return str(unit).strip()
+
+def calculate_prepared_demand(component_sales, recipes):
+    columns = ["insumo_preparado", "cantidad", "unidad"]
+    missing_columns = ["producto_final", "unidades_vendidas", "motivo"]
+    if component_sales.empty:
+        return pd.DataFrame(columns=columns), pd.DataFrame(columns=missing_columns)
+
+    product_counts = (
+        component_sales.groupby("producto_final", dropna=False)["cantidad"]
+        .sum()
+        .reset_index()
+        .rename(columns={"cantidad": "unidades_vendidas"})
+    )
+    recipe_products = set(recipes["producto_final"].astype(str))
+    missing = product_counts[
+        ~product_counts["producto_final"].astype(str).isin(recipe_products)
+    ].copy()
+    missing["motivo"] = "Sin receta"
+    if recipes.empty:
+        return pd.DataFrame(columns=columns), missing
+
+    prepared_units = {
+        item["producto"]: item["unidad"]
+        for item in PRODUCTION_ITEMS
+    }
+    joined = product_counts.merge(recipes, on="producto_final", how="inner")
+    demand_rows = []
+    incompatible_products = set()
+    for _, row in joined.iterrows():
+        ingredient = str(row["insumo_preparado"]).strip()
+        unit = normalize_recipe_unit(row["unidad_consumo"])
+        quantity = float(row["unidades_vendidas"]) * float(row["cantidad_por_unidad"])
+        target_unit = prepared_units.get(ingredient)
+        if target_unit == "kg":
+            if unit not in ("g", "kg"):
+                incompatible_products.add(str(row["producto_final"]))
+                continue
+            quantity = quantity / 1000 if unit == "g" else quantity
+            unit = "kg"
+        elif target_unit == "litros":
+            if unit not in ("ml", "L"):
+                incompatible_products.add(str(row["producto_final"]))
+                continue
+            quantity = quantity / 1000 if unit == "ml" else quantity
+            unit = "L"
+        demand_rows.append({
+            "insumo_preparado": ingredient,
+            "cantidad": quantity,
+            "unidad": unit,
+            "producto_final": str(row["producto_final"]),
+        })
+
+    if incompatible_products:
+        demand_rows = [
+            row for row in demand_rows
+            if row["producto_final"] not in incompatible_products
+        ]
+        incompatible = product_counts[
+            product_counts["producto_final"].astype(str).isin(incompatible_products)
+        ].copy()
+        incompatible["motivo"] = "Unidad no compatible con kg/litros del insumo"
+        missing = pd.concat([missing, incompatible], ignore_index=True)
+
+    demand = pd.DataFrame(demand_rows, columns=columns + ["producto_final"])
+    if not demand.empty:
+        demand = (
+            demand.groupby(["insumo_preparado", "unidad"], as_index=False)["cantidad"]
+            .sum()
+            .sort_values("insumo_preparado")
+        )
+        demand["cantidad"] = demand["cantidad"].round(3)
+    return demand, missing
+
+def render_kyte_recipe_editor():
+    with st.expander("Revisar o editar catálogo de gramajes"):
+        st.caption(
+            "Se precargaron únicamente gramajes visibles en la imagen compartida. "
+            "Completa los productos sin receta; no se estiman gramajes faltantes."
+        )
+        if "kyte_recipe_status" in st.session_state:
+            status_type, status_message = st.session_state.pop("kyte_recipe_status")
+            getattr(st, status_type)(status_message)
+        _, recipe_error = read_kyte_recipe_sheet_records()
+        if recipe_error:
+            st.warning(
+                f"No se pudo leer Google Sheets: {recipe_error} "
+                "La copia local del catálogo puede ser temporal."
+            )
+        recipes = load_kyte_recipes()
+        edited = st.data_editor(
+            recipes,
+            key="kyte_recipe_editor",
+            width="stretch",
+            hide_index=True,
+            num_rows="dynamic",
+            column_config={
+                "producto_final": st.column_config.TextColumn("Producto vendido"),
+                "insumo_preparado": st.column_config.TextColumn("Guisado / insumo"),
+                "cantidad_por_unidad": st.column_config.NumberColumn(
+                    "Cantidad por producto",
+                    min_value=0,
+                    step=1,
+                ),
+                "unidad_consumo": st.column_config.SelectboxColumn(
+                    "Unidad",
+                    options=["g", "ml", "kg", "L", "piezas"],
+                ),
+            },
+        )
+        if st.button("Guardar catálogo de gramajes", key="save_kyte_recipes"):
+            success, message = save_kyte_recipes(edited)
+            st.session_state["kyte_recipe_status"] = (
+                "success" if success else "warning",
+                message,
+            )
+            st.session_state.pop("kyte_recipe_editor", None)
+            st.rerun()
+
+def load_kyte_analysis_data():
+    try:
+        csv_bytes, filename, modified_time = load_kyte_csv_from_drive()
+        sales, components, errors = parse_kyte_csv_bytes(csv_bytes)
+        return sales, components, errors, filename, modified_time, None
+    except (RuntimeError, ValueError, pd.errors.ParserError) as error:
+        return pd.DataFrame(), pd.DataFrame(), [], "", "", str(error)
+
 def render_analytics():
-    st.markdown('<div class="section-title">Analytics</div>', unsafe_allow_html=True)
-
-    df_all = load_orders(include_cancelled=True)
-    df = load_orders(include_cancelled=False)
-
-    if df_all.empty:
-        st.info("Todavia no hay pedidos guardados. Primero registra algunas ventas.")
+    st.markdown('<div class="section-title">Analytics de Kyte</div>', unsafe_allow_html=True)
+    sales, components, errors, filename, modified_time, error = load_kyte_analysis_data()
+    if error:
+        st.error(error)
+        st.caption(
+            "La app requiere acceso de lectura a la carpeta de Drive y un único archivo CSV. "
+            "Comparte la carpeta con pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com "
+            "y habilita Google Drive API en el proyecto de Google Cloud."
+        )
+        render_kyte_recipe_editor()
         return
 
-    st.subheader("Filtro de fecha de revision")
-    option = st.radio("Periodo", ["Hoy", "Esta semana", "Este mes", "Fechas especificas"], horizontal=True, label_visibility="collapsed")
-
-    if option == "Fechas especificas":
-        c1, c2 = st.columns(2)
-        with c1:
-            start_date = st.date_input("Fecha inicio", value=date.today())
-        with c2:
-            end_date = st.date_input("Fecha fin", value=date.today())
-        if end_date < start_date:
-            st.warning("La fecha fin no puede ser menor que la fecha inicio.")
-            return
-    else:
-        start_date, end_date = get_period_dates(option)
-
-    st.caption(f"Mostrando datos del {start_date.strftime('%d/%m/%Y')} al {end_date.strftime('%d/%m/%Y')}")
-
-    period_df = filter_orders_by_date(df, start_date, end_date)
-    period_all = filter_orders_by_date(df_all, start_date, end_date)
-
-    if period_all.empty:
-        st.warning("No hay ventas en el periodo seleccionado.")
+    st.caption(
+        f"Fuente: {filename}"
+        + (f" · Actualizado en Drive: {modified_time}" if modified_time else "")
+    )
+    if errors:
+        st.warning(f"Hay {len(errors)} filas o descripciones que necesitan revisión.")
+        with st.expander("Ver errores de lectura"):
+            st.dataframe(pd.DataFrame({"detalle": errors}), width="stretch", hide_index=True)
+    if sales.empty:
+        st.info("El archivo no contiene productos de venta que se hayan podido interpretar.")
+        render_kyte_recipe_editor()
         return
 
-    order_table = make_order_level_table(period_df)
-    order_table_all = make_order_level_table(period_all)
-
-    total_sales = float(order_table["monto"].sum()) if not order_table.empty else 0
-    total_orders = int(order_table["pedido_id"].nunique()) if not order_table.empty else 0
-    avg_ticket = total_sales / total_orders if total_orders else 0
-    cancelled_orders = int(period_all[period_all["cancelado"].astype(str) == "Si"]["pedido_id"].nunique())
-
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Venta del periodo", money(total_sales))
-    k2.metric("Pedidos cobrados", total_orders)
-    k3.metric("Ticket promedio", money(avg_ticket))
-    k4.metric("Pedidos cancelados", cancelled_orders)
-
-    st.divider()
-
-    st.markdown('<div class="section-title">Resumen de productos vendidos</div>', unsafe_allow_html=True)
-    if period_df.empty:
-        st.info("Solo hay pedidos cancelados en este periodo.")
+    option = st.radio(
+        "Periodo de ventas",
+        ["Últimos 7 días", "Últimos 30 días", "Fechas específicas"],
+        horizontal=True,
+    )
+    latest_sale_date = max(sales["fecha"])
+    if option == "Fechas específicas":
+        date_columns = st.columns(2)
+        start_date = date_columns[0].date_input(
+            "Fecha inicio",
+            value=latest_sale_date - timedelta(days=6),
+            key="kyte_analytics_start",
+        )
+        end_date = date_columns[1].date_input(
+            "Fecha fin",
+            value=latest_sale_date,
+            key="kyte_analytics_end",
+        )
     else:
-        summary = {
-            "Combos": int(period_df["no_combos"].sum()),
-            "Flautas": int(sum(period_df[col].sum() for col in FLAUTA_COLS.values())),
-            "Tortas": int(period_df["no_tortas"].sum()),
-            "Chilaquiles": int(period_df["no_chilaquiles"].sum()),
-            "Aguas": int(sum(period_df[col].sum() for col in AGUA_COLS.values())),
-            "Refrescos": int(sum(period_df[col].sum() for col in REFRESCO_COLS.values())),
-            "Bolis": int(sum(period_df[col].sum() for col in BOLI_COLS.values())),
-            "Cafes": int(period_df["no_cafes"].sum()),
-        }
+        days = 7 if option == "Últimos 7 días" else 30
+        end_date = latest_sale_date
+        start_date = end_date - timedelta(days=days - 1)
+    if end_date < start_date:
+        st.warning("La fecha fin no puede ser menor que la fecha inicio.")
+        return
 
-        s_cols = st.columns(8)
-        selected_detail = None
-        for i, (name, value) in enumerate(summary.items()):
-            with s_cols[i]:
-                if st.button(f"{name}\n\n{value}", key=f"summary_{name}", width="stretch"):
-                    selected_detail = name
+    period_sales = filter_kyte_by_dates(sales, start_date, end_date)
+    period_components = filter_kyte_by_dates(components, start_date, end_date)
+    st.caption(
+        f"Mostrando {start_date.strftime('%d/%m/%Y')}–{end_date.strftime('%d/%m/%Y')}"
+    )
+    if period_sales.empty:
+        st.info("No hay ventas de Kyte en el periodo seleccionado.")
+        render_kyte_recipe_editor()
+        return
 
-        if selected_detail:
-            st.session_state["analytics_detail"] = selected_detail
+    total_items = int(period_sales["cantidad"].sum())
+    ticket_count = int(period_sales["ticket_id"].nunique())
+    metric_columns = st.columns(3)
+    metric_columns[0].metric("Tickets", ticket_count)
+    metric_columns[1].metric("Productos vendidos", total_items)
+    metric_columns[2].metric(
+        "Promedio de productos por ticket",
+        f"{total_items / ticket_count:.1f}" if ticket_count else "0",
+    )
 
-        detail_selected = st.session_state.get("analytics_detail", None)
+    product_summary = (
+        period_sales.groupby(["categoria", "producto_final"], as_index=False)["cantidad"]
+        .sum()
+        .sort_values("cantidad", ascending=False)
+    )
+    st.subheader("Productos vendidos")
+    chart_columns = st.columns([3, 2])
+    with chart_columns[0]:
+        st.bar_chart(
+            product_summary.set_index("producto_final")["cantidad"],
+            horizontal=True,
+        )
+    with chart_columns[1]:
+        st.dataframe(product_summary, width="stretch", hide_index=True)
 
-        if detail_selected:
-            st.subheader(f"Detalle: {detail_selected}")
+    component_summary = (
+        period_components.groupby("producto_final", as_index=False)["cantidad"]
+        .sum()
+        .sort_values("cantidad", ascending=False)
+    ) if not period_components.empty else pd.DataFrame(
+        columns=["producto_final", "cantidad"]
+    )
+    st.subheader("Unidades por producto (incluye componentes de combos)")
+    st.dataframe(component_summary, width="stretch", hide_index=True)
 
-            if detail_selected == "Combos":
-                combo_df = period_df[period_df["producto"] == "Combo"]
-                st.write("**Flautas vendidas dentro de combos por relleno**")
-                rows = [{"relleno": sabor, "cantidad": int(combo_df[col].sum())} for sabor, col in FLAUTA_COLS.items()]
-                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-                st.write("**Bebidas elegidas en combos**")
-                bebidas_combo = combo_df.groupby("bebida", dropna=False)["cantidad"].sum().reset_index()
-                bebidas_combo.columns = ["bebida", "cantidad"]
-                st.dataframe(bebidas_combo[bebidas_combo["bebida"].astype(str) != ""], width="stretch", hide_index=True)
-                st.write("**Combinaciones de flautas en combos**")
-                combo_pairs = combo_df.groupby(["sabor_1", "sabor_2"], dropna=False)["cantidad"].sum().reset_index()
-                combo_pairs.columns = ["flauta_1", "flauta_2", "cantidad"]
-                st.dataframe(combo_pairs, width="stretch", hide_index=True)
+    daily = (
+        period_sales.groupby("fecha", as_index=False)["cantidad"]
+        .sum()
+        .sort_values("fecha")
+    )
+    st.subheader("Ventas por día")
+    st.line_chart(daily.set_index("fecha")["cantidad"])
 
-            elif detail_selected == "Flautas":
-                rows = [{"relleno": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in FLAUTA_COLS.items()]
-                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-            elif detail_selected == "Aguas":
-                rows = [{"sabor_agua": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in AGUA_COLS.items()]
-                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-            elif detail_selected == "Refrescos":
-                rows = [{"refresco": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in REFRESCO_COLS.items()]
-                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-            elif detail_selected == "Bolis":
-                rows = [{"sabor_boli": sabor, "cantidad": int(period_df[col].sum())} for sabor, col in BOLI_COLS.items()]
-                st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
-
-            else:
-                st.info("Este producto no tiene desglose adicional.")
-
-    st.divider()
-
-    st.markdown('<div class="section-title">Historial de pedidos</div>', unsafe_allow_html=True)
-    if order_table_all.empty:
-        st.info("No hay pedidos.")
+    recipes = load_kyte_recipes()
+    demand, missing = calculate_prepared_demand(period_components, recipes)
+    st.subheader("Consumo estimado de guisados e insumos")
+    if demand.empty:
+        st.info("Agrega gramajes al catálogo para calcular consumo estimado.")
     else:
-        order_table_display = order_table_all.copy()
-        order_table_display["monto"] = order_table_display["monto"].map(lambda x: money(x))
-        st.dataframe(order_table_display, width="stretch", hide_index=True)
+        st.bar_chart(
+            demand.set_index("insumo_preparado")["cantidad"],
+            horizontal=True,
+        )
+        st.dataframe(demand, width="stretch", hide_index=True)
 
-        pedido_options = order_table_all["pedido_id"].tolist()
-        selected_order = st.selectbox("Abrir detalle del pedido", pedido_options)
-        if st.button("Ver detalle", width="stretch"):
-            open_order_detail(selected_order)
+    production, production_error = load_production()
+    if production_error:
+        st.warning(f"No pude leer toda la producción de Google Sheets: {production_error}")
+    production_period = production[
+        production["fecha"].apply(
+            lambda value: isinstance(value, date) and start_date <= value <= end_date
+        )
+    ] if not production.empty else production
+    actual = (
+        production_period.groupby("producto_preparado", as_index=False)["cantidad"]
+        .sum()
+        .rename(columns={
+            "producto_preparado": "insumo_preparado",
+            "cantidad": "produccion_registrada",
+        })
+    ) if not production_period.empty else pd.DataFrame(
+        columns=["insumo_preparado", "produccion_registrada"]
+    )
+    prepared_names = {item["producto"] for item in PRODUCTION_ITEMS}
+    comparison = demand[demand["insumo_preparado"].isin(prepared_names)].merge(
+        actual,
+        on="insumo_preparado",
+        how="left",
+    )
+    if not comparison.empty:
+        comparison["produccion_registrada"] = comparison["produccion_registrada"].fillna(0)
+        comparison["diferencia"] = (
+            comparison["produccion_registrada"] - comparison["cantidad"]
+        ).round(3)
+        comparison = comparison.rename(columns={
+            "cantidad": "consumo_estimado",
+            "unidad": "unidad_consumo",
+        })
+        st.subheader("Producción registrada vs consumo estimado")
+        st.dataframe(comparison, width="stretch", hide_index=True)
+    if not missing.empty:
+        st.warning(
+            "Estos productos vendidos no tienen una receta completa o compatible en el catálogo."
+        )
+        st.dataframe(missing, width="stretch", hide_index=True)
+    render_kyte_recipe_editor()
 
-    st.divider()
+def render_produccion_sugerida():
+    st.markdown('<div class="section-title">Producción sugerida</div>', unsafe_allow_html=True)
+    st.caption(
+        "La sugerencia diaria usa el promedio de consumo estimado de las dos últimas semanas. "
+        "También compara el consumo de los últimos 7 días con la producción registrada."
+    )
+    sales, components, errors, filename, modified_time, error = load_kyte_analysis_data()
+    if error:
+        st.error(error)
+        st.caption(
+            "Comparte la carpeta con pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com "
+            "como Lector y habilita Google Drive API."
+        )
+        render_kyte_recipe_editor()
+        return
+    st.caption(
+        f"Fuente: {filename}"
+        + (f" · Actualizado en Drive: {modified_time}" if modified_time else "")
+    )
+    if errors:
+        st.warning(f"{len(errors)} filas de Kyte necesitan revisión.")
+        with st.expander("Ver filas con problemas"):
+            st.dataframe(pd.DataFrame({"detalle": errors}), width="stretch", hide_index=True)
+    if sales.empty:
+        st.info("No hay ventas interpretables para calcular sugerencias.")
+        render_kyte_recipe_editor()
+        return
 
-    st.markdown('<div class="section-title">Detalle crudo de ventas</div>', unsafe_allow_html=True)
-    st.dataframe(period_all.sort_values("fecha_hora", ascending=False), width="stretch")
+    latest_sale_date = max(sales["fecha"])
+    default_reference_date = min(date.today() - timedelta(days=1), latest_sale_date)
+    reference_date = st.date_input(
+        "Último día incluido en el cálculo",
+        value=default_reference_date,
+        key="suggested_production_reference_date",
+    )
+    last_week_start = reference_date - timedelta(days=6)
+    two_weeks_start = reference_date - timedelta(days=13)
+    week_components = filter_kyte_by_dates(components, last_week_start, reference_date)
+    two_week_components = filter_kyte_by_dates(components, two_weeks_start, reference_date)
+    recipes = load_kyte_recipes()
+    week_demand, week_missing = calculate_prepared_demand(week_components, recipes)
+    two_week_demand, two_week_missing = calculate_prepared_demand(
+        two_week_components,
+        recipes,
+    )
+    production, production_error = load_production()
+    if production_error:
+        st.warning(f"No pude leer toda la producción de Google Sheets: {production_error}")
+    production_period = production[
+        production["fecha"].apply(
+            lambda value: isinstance(value, date)
+            and last_week_start <= value <= reference_date
+        )
+    ] if not production.empty else production
+    actual = (
+        production_period.groupby("producto_preparado", as_index=False)["cantidad"]
+        .sum()
+        .rename(columns={
+            "producto_preparado": "insumo_preparado",
+            "cantidad": "produccion_registrada_7_dias",
+        })
+    ) if not production_period.empty else pd.DataFrame(
+        columns=["insumo_preparado", "produccion_registrada_7_dias"]
+    )
 
-    st.divider()
+    production_names = [item["producto"] for item in PRODUCTION_ITEMS]
+    demand_lookup = {}
+    for dataframe, denominator, quantity_column in [
+        (week_demand, 7, "consumo_estimado_7_dias"),
+        (two_week_demand, 14, "promedio_diario_14_dias"),
+    ]:
+        for _, row in dataframe.iterrows():
+            key = row["insumo_preparado"]
+            if key not in production_names:
+                continue
+            demand_lookup.setdefault(key, {"unidad": row["unidad"]})
+            quantity = float(row["cantidad"])
+            demand_lookup[key][quantity_column] = (
+                quantity if quantity_column == "consumo_estimado_7_dias"
+                else quantity / denominator
+            )
 
-    st.markdown('<div class="section-title">Resumen diario del periodo</div>', unsafe_allow_html=True)
-    daily_summary = make_daily_summary(period_df)
-    st.dataframe(daily_summary, width="stretch", hide_index=True)
-    st.download_button("Descargar resumen diario CSV", data=daily_summary.to_csv(index=False, encoding="utf-8-sig"), file_name="resumen_diario_periodo.csv", mime="text/csv", width="stretch")
+    rows = []
+    for product in production_names:
+        values = demand_lookup.get(product, {})
+        week_quantity = values.get("consumo_estimado_7_dias", 0)
+        average_quantity = values.get("promedio_diario_14_dias", 0)
+        rows.append({
+            "insumo_preparado": product,
+            "unidad": next(item["unidad"] for item in PRODUCTION_ITEMS if item["producto"] == product),
+            "consumo_estimado_7_dias": round(week_quantity, 3),
+            "promedio_diario_14_dias": round(average_quantity, 3),
+            "sugerencia_para_1_dia": round(average_quantity, 3),
+        })
+    suggestions = pd.DataFrame(rows).merge(actual, on="insumo_preparado", how="left")
+    suggestions["produccion_registrada_7_dias"] = (
+        suggestions["produccion_registrada_7_dias"].fillna(0)
+    )
+    st.caption(
+        f"Semana: {last_week_start.strftime('%d/%m/%Y')}–{reference_date.strftime('%d/%m/%Y')} · "
+        f"Promedio: {two_weeks_start.strftime('%d/%m/%Y')}–{reference_date.strftime('%d/%m/%Y')}"
+    )
+    st.dataframe(suggestions, width="stretch", hide_index=True)
+    st.bar_chart(
+        suggestions.set_index("insumo_preparado")[
+            ["consumo_estimado_7_dias", "produccion_registrada_7_dias"]
+        ],
+        horizontal=True,
+    )
+    missing = pd.concat([week_missing, two_week_missing], ignore_index=True)
+    if not missing.empty:
+        missing = missing.drop_duplicates(subset=["producto_final"])
+        st.warning(
+            "Faltan gramajes o unidades compatibles para algunos productos; "
+            "no se incluyen en la sugerencia."
+        )
+        st.dataframe(missing, width="stretch", hide_index=True)
+    render_kyte_recipe_editor()
 
 # =========================
 # CORTE DE CAJA
@@ -2533,92 +3458,202 @@ def render_gestion_pedidos(empleado):
     st.caption("Tip: el popup permite cambiar datos generales, estado o cancelar. Para cambiar productos, lo más limpio es cancelar y recapturar el pedido.")
 
 # =========================
-# OPERACION: GASTOS, MERMAS, PRODUCCION
+# MERMAS
 # =========================
 
 def render_operacion(empleado):
-    st.markdown('<div class="section-title">Operacion</div>', unsafe_allow_html=True)
-
-    tab_gastos, tab_mermas, tab_produccion = st.tabs(["Gastos del dia", "Mermas y sobrantes", "Produccion sugerida"])
-
-    with tab_gastos:
-        st.subheader("Registrar gasto operativo")
-        with st.form("form_gasto_operativo"):
-            fecha_gasto = st.date_input("Fecha", value=date.today(), key="fecha_gasto_operativo")
-            concepto = st.selectbox("Concepto", ["Proveedor", "Gas", "Insumos", "Empaque", "Limpieza", "Transporte", "Otro"], key="concepto_operativo")
-            monto = st.number_input("Monto", min_value=0.0, value=0.0, step=10.0, key="monto_operativo")
-            nota = st.text_input("Nota", key="nota_operativo")
-            if st.form_submit_button("Guardar gasto operativo", width="stretch", type="primary"):
-                if monto > 0:
-                    add_expense(fecha_gasto, concepto, monto, "Gasto operativo", empleado, nota)
-                    st.success("Gasto operativo guardado.")
-                else:
-                    st.warning("El monto debe ser mayor a cero.")
-
-        st.subheader("Historial de gastos")
-        gastos = load_expenses()
-        if gastos.empty:
-            st.info("No hay gastos guardados.")
+    st.markdown('<div class="section-title">Mermas</div>', unsafe_allow_html=True)
+    st.subheader("Registrar merma, sobrante o faltante")
+    fecha_m = st.date_input("Fecha", value=date.today(), key="fecha_merma")
+    tipo = st.radio("Tipo", ["Merma", "Sobrante", "Faltante"], horizontal=True)
+    producto = st.selectbox("Producto", WASTE_PRODUCTS, key="waste_product")
+    producto_detalle = ""
+    if producto == "Otro":
+        producto_detalle = st.text_input("Especifica el producto", key="waste_product_detail")
+    entry_columns = st.columns([2, 1, 1])
+    unidad_default = WASTE_DEFAULT_UNITS.get(producto, "kg")
+    unidad = entry_columns[1].selectbox(
+        "Unidad",
+        WASTE_UNITS,
+        index=WASTE_UNITS.index(unidad_default),
+        key=f"waste_unit_{producto}",
+    )
+    cantidad = entry_columns[2].number_input(
+        "Cantidad",
+        min_value=0,
+        value=0,
+        step=1,
+        format="%d",
+        key="waste_quantity",
+    )
+    nota = st.text_input("Nota", key="nota_merma")
+    if st.button("Guardar registro", key="save_waste", width="stretch", type="primary"):
+        if producto == "Otro" and not producto_detalle.strip():
+            st.warning("Especifica el producto para guardar el registro.")
+        elif cantidad <= 0:
+            st.warning("La cantidad debe ser un entero mayor a cero.")
         else:
-            st.dataframe(gastos.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+            selected_product = (
+                f"Otro: {producto_detalle.strip()}" if producto == "Otro" else producto
+            )
+            add_waste(fecha_m, tipo, selected_product, cantidad, unidad, empleado, nota)
+            st.success("Registro guardado.")
 
-    with tab_mermas:
-        st.subheader("Registrar merma o sobrante")
-        with st.form("form_merma"):
-            fecha_m = st.date_input("Fecha", value=date.today(), key="fecha_merma")
-            tipo = st.radio("Tipo", ["Merma", "Sobrante", "Faltante"], horizontal=True)
-            producto = st.selectbox("Producto", ["Pollo", "Papa con chorizo", "Tinga", "Cochinita pibil", "Queso", "Salsa", "Crema", "Lechuga", "Agua", "Bolis", "Otro"])
-            cantidad = st.number_input("Cantidad", min_value=0.0, value=0.0, step=1.0)
-            unidad = st.selectbox("Unidad", ["piezas", "kg", "g", "litros", "vasos", "bolsas"])
-            nota = st.text_input("Nota", key="nota_merma")
-            if st.form_submit_button("Guardar registro", width="stretch", type="primary"):
-                if cantidad > 0:
-                    add_waste(fecha_m, tipo, producto, cantidad, unidad, empleado, nota)
-                    st.success("Registro guardado.")
-                else:
-                    st.warning("La cantidad debe ser mayor a cero.")
+    st.subheader("Historial de mermas y sobrantes")
+    waste = load_waste()
+    if waste.empty:
+        st.info("No hay registros.")
+    else:
+        st.dataframe(
+            waste.sort_values("fecha_hora", ascending=False),
+            width="stretch",
+            hide_index=True,
+        )
 
-        st.subheader("Historial de mermas y sobrantes")
-        mermas = load_waste()
-        if mermas.empty:
-            st.info("No hay registros.")
-        else:
-            st.dataframe(mermas.sort_values("fecha_hora", ascending=False), width="stretch", hide_index=True)
+    st.subheader("Productos disponibles para registrar")
+    st.dataframe(
+        pd.DataFrame([
+            {"producto": product, "unidad predeterminada": WASTE_DEFAULT_UNITS[product]}
+            for product in WASTE_PRODUCTS
+        ]),
+        width="stretch",
+        hide_index=True,
+    )
 
-    with tab_produccion:
-        st.subheader("Produccion sugerida")
-        st.caption("Basada en ventas cobradas de los ultimos dias. Es una guia, no una orden definitiva.")
+def render_checador(empleado):
+    st.markdown('<div class="section-title">Checador de entradas</div>', unsafe_allow_html=True)
+    st.info(
+        "Cada registro representa la entrada y salida de una persona en una fecha. "
+        "Se guarda en la pestaña Checador_Entradas del mismo Google Sheet de Producción."
+    )
+    members = load_team_members()
+    if not members:
+        st.error("Activa al menos un colaborador en Configuración > Equipo para usar el checador.")
+        return
+    attendance, read_error = load_attendance()
+    if read_error:
+        st.warning(
+            f"No se pudo leer Google Sheets: {read_error} "
+            "La copia local de Streamlit puede ser temporal."
+        )
+    if "attendance_status" in st.session_state:
+        status_type, status_message = st.session_state.pop("attendance_status")
+        getattr(st, status_type)(status_message)
 
-        days = st.slider("Dias historicos a considerar", min_value=3, max_value=30, value=7)
-        factor = st.slider("Colchon extra de preparacion", min_value=0, max_value=50, value=15, step=5)
+    selected_date = st.date_input("Fecha de asistencia", value=date.today(), key="attendance_date")
+    collaborator = st.selectbox("Colaborador", members, key="attendance_member")
+    existing = attendance[
+        (attendance["fecha"] == selected_date)
+        & (attendance["colaborador"].astype(str) == collaborator)
+    ] if not attendance.empty else pd.DataFrame()
+    existing_row = existing.iloc[-1] if not existing.empty else None
+    default_entry = parse_time_value(
+        existing_row["hora_entrada"] if existing_row is not None else "",
+        time(8, 30),
+    )
+    default_exit = parse_time_value(
+        existing_row["hora_salida"] if existing_row is not None else "",
+        time(18, 0),
+    )
+    registrar_index = members.index(empleado) if empleado in members else 0
+    with st.form("form_checador"):
+        time_columns = st.columns(2)
+        hora_entrada = time_columns[0].time_input(
+            "Hora de entrada",
+            value=default_entry,
+            key=f"attendance_entry_{selected_date}_{collaborator}",
+        )
+        hora_salida = time_columns[1].time_input(
+            "Hora de salida",
+            value=default_exit,
+            key=f"attendance_exit_{selected_date}_{collaborator}",
+        )
+        registrado_por = st.selectbox(
+            "Registrado por",
+            members,
+            index=registrar_index,
+            key="attendance_registered_by",
+        )
+        if st.form_submit_button("Guardar asistencia", width="stretch", type="primary"):
+            success, message = save_attendance_record(
+                selected_date,
+                collaborator,
+                hora_entrada,
+                hora_salida,
+                registrado_por,
+            )
+            st.session_state["attendance_status"] = (
+                "success" if success else "warning",
+                message,
+            )
+            st.rerun()
 
-        df = load_orders(include_cancelled=False)
-        if df.empty:
-            st.info("Todavia no hay ventas para sugerir produccion.")
-        else:
-            end_date = date.today()
-            start_date = end_date - timedelta(days=days - 1)
-            period_df = filter_orders_by_date(df, start_date, end_date)
+    st.subheader("Asistencias registradas")
+    attendance, read_error = load_attendance()
+    if not attendance.empty:
+        display = attendance.sort_values(["fecha", "colaborador"], ascending=[False, True])
+        st.dataframe(display, width="stretch", hide_index=True)
+    else:
+        st.info("No hay asistencias guardadas.")
 
-            if period_df.empty:
-                st.info("No hay ventas en el periodo seleccionado.")
-            else:
-                rows = []
-                for sabor, col in FLAUTA_COLS.items():
-                    total = int(period_df[col].sum())
-                    promedio = total / days
-                    sugerido = int(round(promedio * (1 + factor / 100)))
-                    rows.append({"tipo": "Relleno flauta", "producto": sabor, "vendido_periodo": total, "promedio_diario": round(promedio, 2), "sugerido_manana": sugerido})
+def render_produccion(empleado):
+    st.markdown('<div class="section-title">Producción</div>', unsafe_allow_html=True)
+    st.info(
+        "Registra en enteros lo preparado en el día. Los datos se sincronizan con "
+        "la pestaña Produccion_Diaria del Google Sheet compartido."
+    )
+    production, read_error = load_production()
+    if read_error:
+        st.warning(
+            f"No se pudo leer Google Sheets: {read_error} "
+            "La copia local de Streamlit puede ser temporal."
+        )
+    if "production_status" in st.session_state:
+        status_type, status_message = st.session_state.pop("production_status")
+        getattr(st, status_type)(status_message)
 
-                for sabor, col in AGUA_COLS.items():
-                    total = int(period_df[col].sum())
-                    promedio = total / days
-                    sugerido = int(round(promedio * (1 + factor / 100)))
-                    rows.append({"tipo": "Agua", "producto": sabor, "vendido_periodo": total, "promedio_diario": round(promedio, 2), "sugerido_manana": sugerido})
+    selected_date = st.date_input("Día de producción", value=date.today(), key="production_date")
+    current_day = production[production["fecha"] == selected_date] if not production.empty else production
+    existing_values = (
+        current_day.set_index("producto_preparado")["cantidad"].to_dict()
+        if not current_day.empty else {}
+    )
+    quantities = {}
+    with st.form("form_produccion_diaria"):
+        st.markdown("**Preparado** · **Cantidad** · **Unidad**")
+        for index, item in enumerate(PRODUCTION_ITEMS):
+            product = item["producto"]
+            columns = st.columns([3, 1, 1])
+            columns[0].write(product)
+            default_quantity = int(existing_values.get(product, 0))
+            quantities[product] = columns[1].number_input(
+                f"Cantidad de {product}",
+                min_value=0,
+                value=default_quantity,
+                step=1,
+                format="%d",
+                key=f"production_quantity_{selected_date}_{index}",
+                label_visibility="collapsed",
+            )
+            columns[2].write(item["unidad"])
+        if st.form_submit_button("Guardar producción del día", width="stretch", type="primary"):
+            success, message = save_production_day(selected_date, quantities, empleado)
+            st.session_state["production_status"] = (
+                "success" if success else "warning",
+                message,
+            )
+            st.rerun()
 
-                prod = pd.DataFrame(rows)
-                st.dataframe(prod, width="stretch", hide_index=True)
-                st.download_button("Descargar produccion sugerida CSV", data=prod.to_csv(index=False, encoding="utf-8-sig"), file_name="produccion_sugerida.csv", mime="text/csv", width="stretch")
+    st.subheader("Historial de producción")
+    production, read_error = load_production()
+    if not production.empty:
+        display = production.sort_values(
+            ["fecha", "producto_preparado"],
+            ascending=[False, True],
+        )
+        st.dataframe(display, width="stretch", hide_index=True)
+    else:
+        st.info("No hay producción registrada.")
 
 
 # =========================
@@ -3518,7 +4553,19 @@ else:
 
 page = st.sidebar.radio(
     "Seccion",
-    ["Ventas / POS", "Compras", "Analytics", "Corte de caja", "Gestion de pedidos", "Operacion", "Requisicion de compras", "Configuracion"],
+    [
+        "Ventas / POS",
+        "Compras",
+        "Analytics",
+        "Producción",
+        "Producción sugerida",
+        "Checador de entradas",
+        "Mermas",
+        "Corte de caja",
+        "Gestion de pedidos",
+        "Requisicion de compras",
+        "Configuracion",
+    ],
 )
 
 if page == "Ventas / POS":
@@ -3527,11 +4574,17 @@ elif page == "Compras":
     render_compras(empleado)
 elif page == "Analytics":
     render_analytics()
+elif page == "Producción":
+    render_produccion(empleado)
+elif page == "Producción sugerida":
+    render_produccion_sugerida()
+elif page == "Checador de entradas":
+    render_checador(empleado)
 elif page == "Corte de caja":
     render_corte_caja(empleado)
 elif page == "Gestion de pedidos":
     render_gestion_pedidos(empleado)
-elif page == "Operacion":
+elif page == "Mermas":
     render_operacion(empleado)
 elif page == "Requisicion de compras":
     render_requisicion(empleado)
