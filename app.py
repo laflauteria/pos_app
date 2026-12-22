@@ -29,6 +29,7 @@ WASTE_FILE = DATA_DIR / "mermas_sobrantes.csv"
 REQUISITIONS_FILE = DATA_DIR / "requisiciones_compras.csv"
 ATTENDANCE_FILE = DATA_DIR / "checador_entradas.csv"
 PRODUCTION_FILE = DATA_DIR / "produccion_diaria.csv"
+INVENTORY_FILE = DATA_DIR / "inventario.csv"
 KYTE_RECIPE_FILE = DATA_DIR / "catalogo_gramajes_kyte.csv"
 PRODUCTS_CONFIG_FILE = DATA_DIR / "config_productos.csv"
 TEAM_CONFIG_FILE = DATA_DIR / "config_equipo.csv"
@@ -42,6 +43,7 @@ CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJ
 CASH_CUTS_WORKSHEET_NAME = "Cortes_Caja"
 PRODUCTION_SHEET_URL = "https://docs.google.com/spreadsheets/d/1W_KzdEWaquXj-0AV18xDzjhVw-n_i9JaDlMo1rVbTO8/edit?usp=sharing"
 PRODUCTION_WORKSHEET_NAME = "Produccion_Diaria"
+INVENTORY_WORKSHEET_NAME = "Inventario"
 ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing"
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
 KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
@@ -1266,6 +1268,16 @@ def read_production_sheet_records():
         return [], f"Error leyendo la hoja de producción: {error}"
 
 @st.cache_data(ttl=60, show_spinner=False)
+def read_inventory_sheet_records():
+    worksheet, error = get_inventory_worksheet()
+    if error:
+        return [], error
+    try:
+        return worksheet.get_all_records(), None
+    except Exception as error:
+        return [], f"Error leyendo la hoja de inventario: {error}"
+
+@st.cache_data(ttl=60, show_spinner=False)
 def read_attendance_sheet_records():
     worksheet, error = get_attendance_worksheet()
     if error:
@@ -1316,6 +1328,27 @@ def load_production():
         dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
         for item in PRODUCTION_ITEMS:
             column = production_column_for_item(item)
+            dataframe[column] = pd.to_numeric(dataframe[column], errors="coerce")
+        dataframe = dataframe.sort_values("fecha", ascending=False).reset_index(drop=True)
+    return dataframe[columns], error
+
+def load_inventory():
+    columns = INVENTORY_SHEET_COLUMNS
+    local_raw = pd.read_csv(INVENTORY_FILE) if INVENTORY_FILE.exists() else pd.DataFrame()
+    local = normalize_inventory_records(local_raw)
+    if not local_raw.empty and (
+        local_raw.columns.tolist() != columns
+        or local_raw["fecha"].duplicated().any()
+    ):
+        local.to_csv(INVENTORY_FILE, index=False, encoding="utf-8-sig")
+
+    records, error = read_inventory_sheet_records()
+    sheet = normalize_inventory_records(pd.DataFrame(records))
+    dataframe = pd.concat([sheet, local], ignore_index=True)
+    if not dataframe.empty:
+        dataframe = dataframe.drop_duplicates(subset=["fecha"], keep="last")
+        dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+        for column in INVENTORY_VALUE_COLUMNS:
             dataframe[column] = pd.to_numeric(dataframe[column], errors="coerce")
         dataframe = dataframe.sort_values("fecha", ascending=False).reset_index(drop=True)
     return dataframe[columns], error
@@ -1512,6 +1545,138 @@ def delete_production_day(fecha_produccion):
         return False, f"El registro se eliminó de Google Sheets, pero falló el respaldo local: {error}"
     read_production_sheet_records.clear()
     return True, f"Registro de producción del {production_date.isoformat()} eliminado de Google Sheets."
+
+def save_inventory_snapshot(fecha_inventario, momento, quantities, registrado_por):
+    if momento not in INVENTORY_STAGES:
+        return False, "Selecciona un momento válido para el inventario."
+    inventory_date = fecha_inventario.isoformat()
+    dataframe, _ = load_inventory()
+    current_day = dataframe[dataframe["fecha"] == fecha_inventario]
+    record = {column: "" for column in INVENTORY_SHEET_COLUMNS}
+    if not current_day.empty:
+        for column, value in current_day.iloc[-1].to_dict().items():
+            record[column] = "" if pd.isna(value) else value
+    record["fecha"] = inventory_date
+    for item in PRODUCTION_ITEMS:
+        product = item["producto"]
+        quantity = float(quantities.get(product, 0))
+        if quantity < 0:
+            return False, f"La cantidad de {product} no puede ser negativa."
+        record[inventory_column_for_item(item, momento)] = quantity
+    record["registrado_por"] = registrado_por
+    record["fecha_hora_registro"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    dataframe = dataframe[dataframe["fecha"] != fecha_inventario].copy()
+    dataframe = pd.concat([dataframe, pd.DataFrame([record])], ignore_index=True)
+    normalized = normalize_inventory_records(dataframe)
+    normalized.to_csv(INVENTORY_FILE, index=False, encoding="utf-8-sig")
+    worksheet, error = get_inventory_worksheet()
+    if error:
+        return False, f"Inventario guardado localmente, pero no se sincronizó: {error}"
+    try:
+        upsert_records_to_worksheet(worksheet, [record], "fecha")
+        read_inventory_sheet_records.clear()
+        return True, "Inventario guardado y sincronizado con Google Sheets."
+    except Exception as error:
+        return False, f"Inventario guardado localmente, pero falló la sincronización: {error}"
+
+def save_inventory_history(original, edited):
+    original_dates = pd.to_datetime(original["fecha"], errors="coerce").dt.date
+    edited_dates = pd.to_datetime(edited["fecha"], errors="coerce").dt.date
+    if edited_dates.isna().any():
+        return False, "Cada registro de inventario debe conservar una fecha válida."
+    if edited_dates.duplicated().any():
+        return False, "Solo puede haber un registro de inventario por fecha."
+    if set(original_dates) != set(edited_dates):
+        return False, "No cambies las fechas desde el historial de inventario."
+
+    original_by_date = {
+        row["fecha"]: row
+        for _, row in original.assign(fecha=original_dates).iterrows()
+    }
+    changed_records = []
+    for index, (_, row) in enumerate(edited.iterrows()):
+        inventory_date = edited_dates.iloc[index]
+        previous = original_by_date[inventory_date]
+        record = row.to_dict()
+        record["fecha"] = inventory_date.isoformat()
+        changed = False
+        for column in INVENTORY_VALUE_COLUMNS:
+            old_value = pd.to_numeric(pd.Series([previous[column]]), errors="coerce").iloc[0]
+            new_value = pd.to_numeric(pd.Series([row[column]]), errors="coerce").iloc[0]
+            if pd.isna(old_value) and pd.isna(new_value):
+                record[column] = ""
+                continue
+            if pd.isna(new_value):
+                record[column] = ""
+                changed = True
+                continue
+            if new_value < 0:
+                return False, f"La cantidad en {column} no puede ser negativa."
+            record[column] = float(new_value)
+            if pd.isna(old_value) or old_value != new_value:
+                changed = True
+        if changed:
+            changed_records.append(record)
+
+    if not changed_records:
+        return True, "No hay cambios de inventario que guardar."
+
+    worksheet, error = get_inventory_worksheet()
+    if error:
+        return False, f"No se actualizaron los cambios: {error}"
+    try:
+        upsert_records_to_worksheet(worksheet, changed_records, "fecha")
+    except Exception as error:
+        return False, f"No se pudieron actualizar los cambios en Google Sheets: {error}"
+
+    read_inventory_sheet_records.clear()
+    try:
+        normalized = normalize_inventory_records(edited)
+        normalized.to_csv(INVENTORY_FILE, index=False, encoding="utf-8-sig")
+    except Exception as error:
+        return False, f"Google Sheets se actualizó, pero falló el respaldo local: {error}"
+    return True, "Cambios de inventario guardados en Google Sheets."
+
+def delete_inventory_day(fecha_inventario):
+    inventory_date = pd.to_datetime(fecha_inventario, errors="coerce")
+    if pd.isna(inventory_date):
+        return False, "La fecha de inventario no es válida."
+    inventory_date = inventory_date.date()
+
+    worksheet, error = get_inventory_worksheet()
+    if error:
+        return False, f"No se eliminó el registro: {error}"
+    try:
+        headers = [str(value).strip() for value in worksheet.row_values(1)]
+        if "fecha" not in headers:
+            return False, "La hoja no tiene la columna fecha; no se eliminó ningún registro."
+        matching_rows = []
+        for row_number, value in enumerate(
+            worksheet.col_values(headers.index("fecha") + 1)[1:],
+            start=2,
+        ):
+            row_date = pd.to_datetime(value, errors="coerce")
+            if not pd.isna(row_date) and row_date.date() == inventory_date:
+                matching_rows.append(row_number)
+        if len(matching_rows) > 1:
+            return False, f"Hay varias filas para {inventory_date.isoformat()} en Google Sheets; no se eliminó ninguna."
+        if matching_rows:
+            worksheet.delete_rows(matching_rows[0])
+    except Exception as error:
+        return False, f"No se pudo eliminar el registro de Google Sheets: {error}"
+
+    try:
+        local_raw = pd.read_csv(INVENTORY_FILE) if INVENTORY_FILE.exists() else pd.DataFrame()
+        local = normalize_inventory_records(local_raw)
+        local_dates = pd.to_datetime(local["fecha"], errors="coerce").dt.date
+        local = local[local_dates != inventory_date]
+        local.to_csv(INVENTORY_FILE, index=False, encoding="utf-8-sig")
+    except Exception as error:
+        read_inventory_sheet_records.clear()
+        return False, f"El registro se eliminó de Google Sheets, pero falló el respaldo local: {error}"
+    read_inventory_sheet_records.clear()
+    return True, f"Registro de inventario del {inventory_date.isoformat()} eliminado de Google Sheets."
 
 def parse_time_value(value, default_value):
     if isinstance(value, time):
@@ -1975,11 +2140,26 @@ def load_gsheets_credentials(Credentials, scopes):
 def production_column_for_item(item):
     return f"{item['producto']} ({item['unidad']})"
 
+def inventory_column_for_item(item, momento):
+    return f"{item['producto']} ({item['unidad']}) - {momento}"
+
 PRODUCTION_SHEET_COLUMNS = (
     ["fecha"]
     + [production_column_for_item(item) for item in PRODUCTION_ITEMS]
     + ["registrado_por", "fecha_hora_registro"]
 )
+INVENTORY_STAGES = ["Inicio del día", "Fin del día"]
+INVENTORY_VALUE_COLUMNS = [
+    inventory_column_for_item(item, momento)
+    for item in PRODUCTION_ITEMS
+    for momento in INVENTORY_STAGES
+]
+INVENTORY_SHEET_COLUMNS = [
+    "fecha",
+    *INVENTORY_VALUE_COLUMNS,
+    "registrado_por",
+    "fecha_hora_registro",
+]
 ATTENDANCE_SHEET_COLUMNS = [
     "registro_id", "fecha", "colaborador", "hora_entrada", "hora_salida",
     "registrado_por", "fecha_hora_registro",
@@ -2091,6 +2271,36 @@ def normalize_production_records(dataframe):
 
     return pd.DataFrame(rows, columns=columns)
 
+def normalize_inventory_records(dataframe):
+    columns = INVENTORY_SHEET_COLUMNS
+    if dataframe.empty or "fecha" not in dataframe.columns:
+        return pd.DataFrame(columns=columns)
+
+    source = dataframe.copy()
+    source["fecha"] = pd.to_datetime(source["fecha"], errors="coerce").dt.date
+    source = source[source["fecha"].notna()].copy()
+    rows = []
+    for inventory_date, day_records in source.groupby("fecha", sort=True):
+        record = {column: "" for column in columns}
+        record["fecha"] = inventory_date.isoformat()
+        for column in INVENTORY_VALUE_COLUMNS:
+            if column not in day_records.columns:
+                continue
+            values = day_records[column].dropna()
+            values = values[values.astype(str).str.strip() != ""]
+            if not values.empty:
+                value = pd.to_numeric(values.iloc[-1], errors="coerce")
+                if pd.notna(value):
+                    record[column] = float(value)
+        for column in ["registrado_por", "fecha_hora_registro"]:
+            if column in day_records.columns:
+                values = day_records[column].dropna()
+                values = values[values.astype(str).str.strip() != ""]
+                if not values.empty:
+                    record[column] = str(values.iloc[-1])
+        rows.append(record)
+    return pd.DataFrame(rows, columns=columns)
+
 def migrate_production_worksheet(worksheet):
     values = worksheet.get_all_values()
     headers = [str(value).strip() for value in (values[0] if values else [])]
@@ -2139,6 +2349,13 @@ def get_production_worksheet():
     except Exception as migration_error:
         return None, f"No se pudo migrar la hoja a una fila por día: {migration_error}"
     return worksheet, None
+
+def get_inventory_worksheet():
+    return get_named_gsheets_worksheet(
+        PRODUCTION_SHEET_URL,
+        INVENTORY_WORKSHEET_NAME,
+        INVENTORY_SHEET_COLUMNS,
+    )
 
 def get_attendance_worksheet():
     return get_named_gsheets_worksheet(
@@ -3953,6 +4170,154 @@ def render_produccion(empleado):
     else:
         st.info("No hay producción registrada.")
 
+def render_inventario(empleado):
+    st.markdown('<div class="section-title">Inventario</div>', unsafe_allow_html=True)
+    st.info(
+        "Registra cuánto hay de cada preparado al inicio y al final del día. "
+        "Ambos momentos quedan en una fila por fecha en la hoja Inventario."
+    )
+    inventory, read_error = load_inventory()
+    if read_error:
+        st.warning(
+            f"No se pudo leer Google Sheets: {read_error} "
+            "La copia local de Streamlit puede ser temporal."
+        )
+    if "inventory_status" in st.session_state:
+        status_type, status_message = st.session_state.pop("inventory_status")
+        getattr(st, status_type)(status_message)
+
+    selected_date = st.date_input(
+        "Día del inventario",
+        value=date.today(),
+        key="inventory_date",
+    )
+    selected_stage = st.selectbox(
+        "Momento del inventario",
+        options=INVENTORY_STAGES,
+        key="inventory_stage",
+    )
+    current_day = inventory[inventory["fecha"] == selected_date] if not inventory.empty else inventory
+    existing_values = current_day.iloc[-1].to_dict() if not current_day.empty else {}
+    quantities = {}
+    with st.form("form_inventario"):
+        st.markdown("**Preparado** · **Cantidad** · **Unidad**")
+        for index, item in enumerate(PRODUCTION_ITEMS):
+            product = item["producto"]
+            columns = st.columns([3, 1, 1])
+            columns[0].write(product)
+            stored_quantity = existing_values.get(
+                inventory_column_for_item(item, selected_stage),
+                0,
+            )
+            default_quantity = (
+                0.0 if pd.isna(stored_quantity) or stored_quantity == ""
+                else float(stored_quantity)
+            )
+            quantities[product] = columns[1].number_input(
+                f"Inventario de {product}",
+                min_value=0.0,
+                value=default_quantity,
+                step=0.1,
+                format="%.2f",
+                key=f"inventory_quantity_{selected_date}_{selected_stage}_{index}",
+                label_visibility="collapsed",
+            )
+            columns[2].write(item["unidad"])
+        if st.form_submit_button(
+            f"Guardar inventario: {selected_stage.lower()}",
+            width="stretch",
+            type="primary",
+        ):
+            success, message = save_inventory_snapshot(
+                selected_date,
+                selected_stage,
+                quantities,
+                empleado,
+            )
+            st.session_state["inventory_status"] = (
+                "success" if success else "warning",
+                message,
+            )
+            st.rerun()
+
+    st.subheader("Historial de inventario")
+    inventory, read_error = load_inventory()
+    if inventory.empty:
+        st.info("No hay inventario registrado.")
+        return
+
+    display = inventory.sort_values("fecha", ascending=False).reset_index(drop=True)
+    column_config = {
+        column: st.column_config.NumberColumn(
+            column,
+            min_value=0,
+            step=0.1,
+            format="%.2f",
+        )
+        for column in INVENTORY_VALUE_COLUMNS
+    }
+    column_config.update({
+        "fecha": st.column_config.DateColumn("Fecha"),
+        "registrado_por": st.column_config.TextColumn("Registrado por"),
+        "fecha_hora_registro": st.column_config.TextColumn("Actualizado el"),
+    })
+    st.caption(
+        "Edita cantidades de inicio o cierre y guarda los cambios. "
+        "Para eliminar un día, selecciónalo y confirma."
+    )
+    edited_inventory = st.data_editor(
+        display,
+        key="inventory_history_editor",
+        width="stretch",
+        hide_index=True,
+        num_rows="fixed",
+        disabled=["fecha", "registrado_por", "fecha_hora_registro"],
+        column_config=column_config,
+    )
+    if st.button(
+        "Guardar cambios de inventario",
+        key="save_inventory_history",
+        type="primary",
+    ):
+        success, message = save_inventory_history(display, edited_inventory)
+        st.session_state["inventory_status"] = (
+            "success" if success else "error",
+            message,
+        )
+        st.session_state.pop("inventory_history_editor", None)
+        st.rerun()
+
+    st.subheader("Eliminar inventario de un día")
+    inventory_dates = [
+        pd.to_datetime(value).date().isoformat()
+        for value in display["fecha"].dropna()
+    ]
+    selected_inventory_date = st.selectbox(
+        "Día de inventario a eliminar",
+        options=inventory_dates,
+        format_func=lambda value: datetime.strptime(value, "%Y-%m-%d").strftime("%d/%m/%Y"),
+        key="inventory_history_delete_date",
+    )
+    confirm_delete = st.checkbox(
+        "Confirmo eliminar este registro de la app y de Google Sheets.",
+        key=f"confirm_delete_inventory_{selected_inventory_date}",
+    )
+    if st.button(
+        "Eliminar inventario del día",
+        key="delete_inventory_history",
+        disabled=not confirm_delete,
+    ):
+        deleted, message = delete_inventory_day(selected_inventory_date)
+        st.session_state["inventory_status"] = (
+            "success" if deleted else "error",
+            message,
+        )
+        if deleted:
+            st.session_state.pop("inventory_history_editor", None)
+            st.session_state.pop("inventory_history_delete_date", None)
+            st.session_state.pop(f"confirm_delete_inventory_{selected_inventory_date}", None)
+        st.rerun()
+
 
 # =========================
 # REQUISICION DE COMPRAS
@@ -4856,6 +5221,7 @@ page = st.sidebar.radio(
         "Compras",
         "Analytics",
         "Producción",
+        "Inventario",
         "Producción sugerida",
         "Checador de entradas",
         "Mermas",
@@ -4874,6 +5240,8 @@ elif page == "Analytics":
     render_analytics()
 elif page == "Producción":
     render_produccion(empleado)
+elif page == "Inventario":
+    render_inventario(empleado)
 elif page == "Producción sugerida":
     render_produccion_sugerida()
 elif page == "Checador de entradas":
