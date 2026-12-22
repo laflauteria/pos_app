@@ -1,5 +1,6 @@
 streamlit
 authlib
+httpx2
 pandas
 gspread
 google-auth
