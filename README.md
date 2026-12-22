@@ -67,4 +67,4 @@ worksheet_name = "Compras_Proveedores"
 
 Comparte la hoja con `client_email` como Editor. La cuenta de servicio escribe en Sheets; el inicio de sesión Google y `app_access.allowed_emails` limitan quién puede usar la app.
 
-Para habilitar el inicio de sesión, crea un **OAuth client ID** de tipo **Web application** en Google Cloud y agrega `https://tu-app.streamlit.app/oauth2callback` como **Authorized redirect URI**. Solo los correos de `app_access.allowed_emails` podrán entrar; al configurar credenciales de despliegue, la app bloquea el acceso hasta que existan ambas secciones.
+Para habilitar el inicio de sesión, crea un **OAuth client ID** de tipo **Web application** en Google Cloud y agrega `https://laflauteria-pos-app.streamlit.app/oauth2callback` como **Authorized redirect URI**. Esta URI debe coincidir exactamente con `auth.redirect_uri` en Streamlit Secrets. Solo los correos de `app_access.allowed_emails` podrán entrar; al configurar credenciales de despliegue, la app bloquea el acceso hasta que existan ambas secciones.
