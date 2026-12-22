@@ -1413,6 +1413,106 @@ def save_production_day(fecha_produccion, quantities, registrado_por):
     except Exception as error:
         return False, f"Producción guardada localmente, pero falló la sincronización: {error}"
 
+def save_production_history(original, edited):
+    date_column = "fecha"
+    original_dates = pd.to_datetime(original[date_column], errors="coerce").dt.date
+    edited_dates = pd.to_datetime(edited[date_column], errors="coerce").dt.date
+    if edited_dates.isna().any():
+        return False, "Cada registro debe conservar una fecha válida."
+    if edited_dates.duplicated().any():
+        return False, "Solo puede haber un registro de producción por fecha."
+    if set(original_dates) != set(edited_dates):
+        return False, "No cambies las fechas desde el historial de producción."
+
+    original_by_date = {
+        row[date_column]: row
+        for _, row in original.assign(**{date_column: original_dates}).iterrows()
+    }
+    changed_records = []
+    for index, (_, row) in enumerate(edited.iterrows()):
+        production_date = edited_dates.iloc[index]
+        previous = original_by_date[production_date]
+        record = row.to_dict()
+        record[date_column] = production_date.isoformat()
+        changed = False
+        for item in PRODUCTION_ITEMS:
+            column = production_column_for_item(item)
+            old_value = pd.to_numeric(pd.Series([previous[column]]), errors="coerce").iloc[0]
+            new_value = pd.to_numeric(pd.Series([row[column]]), errors="coerce").iloc[0]
+            if pd.isna(old_value) and pd.isna(new_value):
+                record[column] = ""
+                continue
+            if pd.isna(new_value):
+                record[column] = ""
+                changed = True
+                continue
+            if new_value < 0:
+                return False, f"La cantidad de {item['producto']} no puede ser negativa."
+            record[column] = float(new_value)
+            if pd.isna(old_value) or old_value != new_value:
+                changed = True
+        if changed:
+            changed_records.append(record)
+
+    if not changed_records:
+        return True, "No hay cambios de producción que guardar."
+
+    worksheet, error = get_production_worksheet()
+    if error:
+        return False, f"No se actualizaron los cambios: {error}"
+    try:
+        upsert_records_to_worksheet(worksheet, changed_records, date_column)
+    except Exception as error:
+        return False, f"No se pudieron actualizar los cambios en Google Sheets: {error}"
+
+    read_production_sheet_records.clear()
+    try:
+        normalized = normalize_production_records(edited)
+        normalized.to_csv(PRODUCTION_FILE, index=False, encoding="utf-8-sig")
+    except Exception as error:
+        return False, f"Google Sheets se actualizó, pero falló el respaldo local: {error}"
+    return True, "Cambios de producción guardados en Google Sheets."
+
+def delete_production_day(fecha_produccion):
+    production_date = pd.to_datetime(fecha_produccion, errors="coerce")
+    if pd.isna(production_date):
+        return False, "La fecha de producción no es válida."
+    production_date = production_date.date()
+
+    worksheet, error = get_production_worksheet()
+    if error:
+        return False, f"No se eliminó el registro: {error}"
+    try:
+        headers = [str(value).strip() for value in worksheet.row_values(1)]
+        if "fecha" not in headers:
+            return False, "La hoja no tiene la columna fecha; no se eliminó ningún registro."
+        matching_rows = []
+        for row_number, value in enumerate(
+            worksheet.col_values(headers.index("fecha") + 1)[1:],
+            start=2,
+        ):
+            row_date = pd.to_datetime(value, errors="coerce")
+            if not pd.isna(row_date) and row_date.date() == production_date:
+                matching_rows.append(row_number)
+        if len(matching_rows) > 1:
+            return False, f"Hay varias filas para {production_date.isoformat()} en Google Sheets; no se eliminó ninguna."
+        if matching_rows:
+            worksheet.delete_rows(matching_rows[0])
+    except Exception as error:
+        return False, f"No se pudo eliminar el registro de Google Sheets: {error}"
+
+    try:
+        local_raw = pd.read_csv(PRODUCTION_FILE) if PRODUCTION_FILE.exists() else pd.DataFrame()
+        local = normalize_production_records(local_raw)
+        local_dates = pd.to_datetime(local["fecha"], errors="coerce").dt.date
+        local = local[local_dates != production_date]
+        local.to_csv(PRODUCTION_FILE, index=False, encoding="utf-8-sig")
+    except Exception as error:
+        read_production_sheet_records.clear()
+        return False, f"El registro se eliminó de Google Sheets, pero falló el respaldo local: {error}"
+    read_production_sheet_records.clear()
+    return True, f"Registro de producción del {production_date.isoformat()} eliminado de Google Sheets."
+
 def parse_time_value(value, default_value):
     if isinstance(value, time):
         return value
@@ -3779,20 +3879,77 @@ def render_produccion(empleado):
     st.subheader("Historial de producción")
     production, read_error = load_production()
     if not production.empty:
-        display = production.sort_values("fecha", ascending=False)
+        display = production.sort_values("fecha", ascending=False).reset_index(drop=True)
         column_config = {
             production_column_for_item(item): st.column_config.NumberColumn(
                 production_column_for_item(item),
+                min_value=0,
+                step=0.1,
                 format="%.2f",
             )
             for item in PRODUCTION_ITEMS
         }
-        st.dataframe(
+        column_config.update({
+            "fecha": st.column_config.DateColumn("Fecha"),
+            "registrado_por": st.column_config.TextColumn("Registrado por"),
+            "fecha_hora_registro": st.column_config.TextColumn("Registrado el"),
+        })
+        st.caption(
+            "Edita las cantidades y guarda los cambios. Para eliminar un día, "
+            "selecciónalo abajo y confirma; ambas acciones se sincronizan con Google Sheets."
+        )
+        edited_production = st.data_editor(
             display,
+            key="production_history_editor",
             width="stretch",
             hide_index=True,
+            num_rows="fixed",
+            disabled=["fecha", "registrado_por", "fecha_hora_registro"],
             column_config=column_config,
         )
+        if st.button(
+            "Guardar cambios de producción",
+            key="save_production_history",
+            type="primary",
+        ):
+            success, message = save_production_history(display, edited_production)
+            st.session_state["production_status"] = (
+                "success" if success else "error",
+                message,
+            )
+            st.session_state.pop("production_history_editor", None)
+            st.rerun()
+
+        st.subheader("Eliminar producción de un día")
+        production_dates = [
+            pd.to_datetime(value).date().isoformat()
+            for value in display["fecha"].dropna()
+        ]
+        selected_production_date = st.selectbox(
+            "Día de producción a eliminar",
+            options=production_dates,
+            format_func=lambda value: datetime.strptime(value, "%Y-%m-%d").strftime("%d/%m/%Y"),
+            key="production_history_delete_date",
+        )
+        confirm_delete = st.checkbox(
+            "Confirmo eliminar este registro de la app y de Google Sheets.",
+            key=f"confirm_delete_production_{selected_production_date}",
+        )
+        if st.button(
+            "Eliminar producción del día",
+            key="delete_production_history",
+            disabled=not confirm_delete,
+        ):
+            deleted, message = delete_production_day(selected_production_date)
+            st.session_state["production_status"] = (
+                "success" if deleted else "error",
+                message,
+            )
+            if deleted:
+                st.session_state.pop("production_history_editor", None)
+                st.session_state.pop("production_history_delete_date", None)
+                st.session_state.pop(f"confirm_delete_production_{selected_production_date}", None)
+            st.rerun()
     else:
         st.info("No hay producción registrada.")
 
