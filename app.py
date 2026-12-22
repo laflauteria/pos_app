@@ -76,7 +76,8 @@ DEFAULT_REQUISITION_ITEMS = [
 # CONFIGURACION DE MENU
 # =========================
 
-DEFAULT_EMPLEADOS = ["Admin", "Marylin", "Victor", "Naomi", "Daniela"]
+DEFAULT_EMPLEADOS = ["Daniela", "Judith R", "Ana", "Judith D", "Andrés", "Joice", "Laura"]
+LEGACY_DEFAULT_EMPLEADOS = ["Admin", "Marylin", "Victor", "Naomi", "Daniela"]
 
 SABORES_FLAUTA = ["Pollo", "Papa con chorizo", "Tinga", "Cochinita pibil", "Queso"]
 SABORES_AGUA = ["Fresa", "Maracuya con mango", "Horchata", "Pepino limon", "Mango", "Jamaica", "Tamarindo"]
@@ -267,9 +268,16 @@ def load_team_members():
     df = df[df["empleado"] != ""].copy()
     df["activo"] = df["activo"].apply(normalize_bool)
 
+    current_members = df["empleado"].tolist()
+    if (
+        len(current_members) == len(LEGACY_DEFAULT_EMPLEADOS)
+        and set(current_members) == set(LEGACY_DEFAULT_EMPLEADOS)
+        and df["activo"].all()
+    ):
+        df = pd.DataFrame({"empleado": DEFAULT_EMPLEADOS, "activo": [True] * len(DEFAULT_EMPLEADOS)})
+        df.to_csv(TEAM_CONFIG_FILE, index=False, encoding="utf-8-sig")
+
     activos = df[df["activo"]]["empleado"].tolist()
-    if "Admin" not in activos:
-        activos = ["Admin"] + activos
     return activos
 
 def load_products(include_inactive=False):
@@ -936,6 +944,9 @@ PROVEEDORES_COMPRAS = [
     "Pollería",
     "Carnicería",
     "HR Foods",
+    "Coca Cola",
+    "Panadería",
+    "Materias primas",
     "Otro",
 ]
 
@@ -1005,12 +1016,14 @@ PURCHASE_COLUMNS = [
     "fecha_hora_registro",
     "proveedor",
     "proveedor_detalle",
+    "forma_pago",
     "producto",
     "unidad_medida",
     "cantidad",
     "precio_total",
     "costo_unitario",
     "empleado",
+    "registrado_por",
     "nota",
     "sincronizado_gsheets",
 ]
@@ -1171,12 +1184,16 @@ def get_gsheets_worksheet():
         except gspread.WorksheetNotFound:
             ws = sh.add_worksheet(title=ws_name, rows=2000, cols=len(PURCHASE_COLUMNS))
 
-        existing_header = ws.row_values(1)
-        if existing_header != PURCHASE_COLUMNS:
-            if not existing_header:
-                ws.append_row(PURCHASE_COLUMNS, value_input_option="USER_ENTERED")
-            else:
-                ws.update("A1", [PURCHASE_COLUMNS])
+        existing_header = [str(column).strip() for column in ws.row_values(1)]
+        if not existing_header:
+            ws.append_row(PURCHASE_COLUMNS, value_input_option="RAW")
+        else:
+            missing_columns = [column for column in PURCHASE_COLUMNS if column not in existing_header]
+            if missing_columns:
+                updated_header = existing_header + missing_columns
+                if len(updated_header) > ws.col_count:
+                    ws.resize(cols=len(updated_header))
+                ws.update([updated_header], "A1", value_input_option="RAW")
         return ws, None
     except Exception as e:
         return None, f"Error conectando a Google Sheets: {e}"
@@ -1186,20 +1203,12 @@ def append_purchase_to_gsheets(row_dict):
     if ws is None:
         return False, err
     try:
+        header = [str(column).strip() for column in ws.row_values(1)]
+        values_by_column = dict(row_dict)
+        values_by_column["sincronizado_gsheets"] = "Si"
         values = [
-            row_dict.get("compra_id", ""),
-            row_dict.get("fecha_compra", ""),
-            row_dict.get("fecha_hora_registro", ""),
-            row_dict.get("proveedor", ""),
-            row_dict.get("proveedor_detalle", ""),
-            row_dict.get("producto", ""),
-            row_dict.get("unidad_medida", ""),
-            float(row_dict.get("cantidad", 0)),
-            float(row_dict.get("precio_total", 0)),
-            float(row_dict.get("costo_unitario", 0)),
-            row_dict.get("empleado", ""),
-            row_dict.get("nota", ""),
-            "Si",
+            values_by_column.get(column) if column in PURCHASE_COLUMNS else None
+            for column in header
         ]
         ws.append_row(values, value_input_option="USER_ENTERED")
         return True, "Guardado en Google Sheets"
@@ -1243,10 +1252,12 @@ def load_purchases():
         df[num_col] = pd.to_numeric(df[num_col], errors="coerce").fillna(0.0)
     return df
 
-def add_purchase(fecha_compra, proveedor, proveedor_detalle, producto, unidad_medida, cantidad, precio_total, empleado, nota=""):
+def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, producto, unidad_medida, cantidad, precio_total, empleado, nota=""):
     df = load_purchases()
     cantidad_f = float(cantidad)
     precio_total_f = float(precio_total)
+    if cantidad_f <= 0 or not cantidad_f.is_integer():
+        raise ValueError("La cantidad de compra debe ser un entero mayor a cero.")
     costo_unitario_f = round(precio_total_f / cantidad_f, 4) if cantidad_f > 0 else 0.0
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     compra_id = f"CMP-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
@@ -1257,12 +1268,14 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, producto, unidad_me
         "fecha_hora_registro": now_str,
         "proveedor": proveedor,
         "proveedor_detalle": proveedor_detalle.strip() if proveedor == "Otro" else proveedor,
+        "forma_pago": forma_pago,
         "producto": producto.strip(),
         "unidad_medida": unidad_medida.strip(),
         "cantidad": cantidad_f,
         "precio_total": precio_total_f,
         "costo_unitario": costo_unitario_f,
         "empleado": empleado,
+        "registrado_por": empleado,
         "nota": nota.strip(),
         "sincronizado_gsheets": "No",
     }
@@ -2094,9 +2107,15 @@ def render_requisicion(empleado):
 # COMPRAS DE PROVEEDORES
 # =========================
 
+def update_purchase_row_unit_default(row_id, epoch, unit_by_product):
+    producto = st.session_state.get(f"compra_producto_{epoch}_{row_id}", "")
+    unidad = unit_by_product.get(producto)
+    if unidad:
+        st.session_state[f"compra_unidad_{epoch}_{row_id}"] = unidad
+
 def render_compras(empleado):
     st.markdown('<div class="section-title">Compras de proveedores</div>', unsafe_allow_html=True)
-    st.caption("Registro diario de mercancia recibida en caja. Calcula costo unitario automatico y guarda respaldo local + Google Sheets.")
+    st.caption("Registra todos los productos de un mismo ticket en una sola compra.")
 
     tab_reg, tab_hist, tab_dicc = st.tabs([
         "Registrar compra",
@@ -2105,134 +2124,244 @@ def render_compras(empleado):
     ])
 
     catalog_df = load_purchase_catalog(include_inactive=False)
+    full_catalog_df = load_purchase_catalog(include_inactive=True)
     productos_lista = catalog_df["producto"].tolist()
+    unit_by_product = {
+        str(row["producto"]): str(row["unidad_default"]).strip()
+        for _, row in catalog_df.iterrows()
+        if str(row["unidad_default"]).strip()
+    }
+    unit_options = list(dict.fromkeys(
+        UNIDADES_MEDIDA_COMPRAS
+        + [
+            str(unit).strip()
+            for unit in full_catalog_df["unidad_default"].tolist()
+            if str(unit).strip() and str(unit).strip() not in UNIDADES_MEDIDA_COMPRAS
+        ]
+    ))
+    supplier_suggestion_options = list(dict.fromkeys(
+        PROVEEDORES_COMPRAS
+        + [
+            str(supplier).strip()
+            for supplier in full_catalog_df["proveedor_sugerido"].tolist()
+            if str(supplier).strip() and str(supplier).strip() not in PROVEEDORES_COMPRAS
+        ]
+    ))
 
     with tab_reg:
         st.subheader("Nueva compra a proveedor")
-
-        c_top1, c_top2 = st.columns(2)
+        c_top1, c_top2, c_top3 = st.columns(3)
         with c_top1:
             fecha_compra = st.date_input("Fecha de compra", value=date.today(), key="compra_fecha")
         with c_top2:
             proveedor = st.selectbox("Proveedor", PROVEEDORES_COMPRAS, key="compra_proveedor")
+        with c_top3:
+            forma_pago = st.selectbox(
+                "Origen del pago",
+                ["Caja registradora", "Surtido"],
+                key="compra_forma_pago",
+            )
 
         proveedor_detalle = proveedor
         if proveedor == "Otro":
             proveedor_detalle = st.text_input(
                 "Especifica el nombre del proveedor",
-                placeholder="Ej. Tortilleria El Centro, Panaderia San Jose, Mercado...",
+                placeholder="Nombre para este registro (no se agrega al diccionario de proveedores)",
                 key="compra_proveedor_otro",
             )
 
         st.markdown("---")
-        modo_producto = st.radio(
-            "Seleccion de producto",
-            ["Elegir del diccionario estandar (recomendado)", "Agregar producto nuevo al diccionario"],
-            horizontal=True,
-            key="compra_modo_producto",
-        )
+        if "compra_form_rows" not in st.session_state:
+            st.session_state.compra_form_rows = [0]
+            st.session_state.compra_form_next_row = 1
+            st.session_state.compra_form_epoch = 0
 
-        unidad_default_idx = 0
-        if modo_producto == "Elegir del diccionario estandar (recomendado)" and productos_lista:
-            producto_sel = st.selectbox("Producto", productos_lista, key="compra_producto_sel")
-            match = catalog_df[catalog_df["producto"] == producto_sel]
-            if not match.empty:
-                u_def = str(match.iloc[0]["unidad_default"]).strip()
-                if u_def in UNIDADES_MEDIDA_COMPRAS:
-                    unidad_default_idx = UNIDADES_MEDIDA_COMPRAS.index(u_def)
-            producto_final = producto_sel
-        else:
-            producto_final = st.text_input(
-                "Nombre estandar del nuevo producto",
-                placeholder="Ej. Cilantro, Servilletas jumbo, Gas LP...",
-                key="compra_producto_nuevo",
-            )
+        epoch = st.session_state.compra_form_epoch
+        row_inputs = []
+        product_options = ["Selecciona un producto"] + productos_lista + ["Agregar producto nuevo..."]
 
-        c_det1, c_det2, c_det3 = st.columns(3)
-        with c_det1:
-            unidad_medida = st.selectbox(
-                "Unidad de medida",
-                UNIDADES_MEDIDA_COMPRAS,
-                index=unidad_default_idx,
-                key="compra_unidad",
-            )
-            if unidad_medida == "otro":
-                unidad_medida = st.text_input("Especifica unidad", placeholder="Ej. manojo, reja...", key="compra_unidad_otra")
-        with c_det2:
-            cantidad = st.number_input(
-                "Cantidad",
-                min_value=0.0,
-                value=0.0,
-                step=0.5,
-                format="%.3f",
-                key="compra_cantidad",
-            )
-        with c_det3:
-            precio_total = st.number_input(
-                "Precio total ($)",
-                min_value=0.0,
-                value=0.0,
-                step=10.0,
-                format="%.2f",
-                key="compra_precio_total",
-            )
+        for row_id in st.session_state.compra_form_rows:
+            product_key = f"compra_producto_{epoch}_{row_id}"
+            unit_key = f"compra_unidad_{epoch}_{row_id}"
+            quantity_key = f"compra_cantidad_{epoch}_{row_id}"
+            price_key = f"compra_precio_total_{epoch}_{row_id}"
+            note_key = f"compra_nota_{epoch}_{row_id}"
+            if st.session_state.get(product_key) not in product_options:
+                st.session_state[product_key] = product_options[0]
+            if st.session_state.get(unit_key) not in unit_options:
+                st.session_state[unit_key] = "kg"
+            st.session_state.setdefault(quantity_key, 1)
+            st.session_state.setdefault(price_key, 0.0)
+            st.session_state.setdefault(note_key, "")
 
-        costo_unitario_preview = (precio_total / cantidad) if cantidad > 0 else 0.0
-        st.info(
-            f"**Costo unitario calculado:** {money(costo_unitario_preview)} por {unidad_medida or 'unidad'}  |  "
-            f"**Fecha/hora de captura:** {datetime.now().strftime('%d/%m/%Y %H:%M:%S')}"
-        )
-
-        nota_compra = st.text_input("Nota / folio de nota (opcional)", placeholder="Ej. Pago en efectivo de caja, nota #142...", key="compra_nota")
-
-        if st.button("Guardar compra", type="primary", width="stretch", key="btn_guardar_compra"):
-            if proveedor == "Otro" and not str(proveedor_detalle).strip():
-                st.warning("Por favor especifica el nombre del proveedor en 'Otro'.")
-            elif not str(producto_final).strip():
-                st.warning("Por favor selecciona o escribe el nombre del producto.")
-            elif not str(unidad_medida).strip():
-                st.warning("Por favor especifica la unidad de medida.")
-            elif cantidad <= 0:
-                st.warning("La cantidad debe ser mayor a 0.")
-            elif precio_total <= 0:
-                st.warning("El precio total debe ser mayor a 0.")
-            else:
-                if modo_producto != "Elegir del diccionario estandar (recomendado)":
-                    add_item_to_purchase_catalog(
-                        producto_final,
-                        unidad_default=unidad_medida,
-                        proveedor_sugerido=proveedor_detalle if proveedor == "Otro" else proveedor,
+            columns = st.columns([1.7, 1.05, 0.7, 1.0, 1.5, 0.35])
+            with columns[0]:
+                producto_sel = st.selectbox(
+                    "Producto",
+                    product_options,
+                    key=product_key,
+                    on_change=update_purchase_row_unit_default,
+                    args=(row_id, epoch, unit_by_product),
+                )
+                producto_nuevo = ""
+                if producto_sel == "Agregar producto nuevo...":
+                    producto_nuevo = st.text_input(
+                        "Nombre del producto nuevo",
+                        key=f"compra_producto_nuevo_{epoch}_{row_id}",
                     )
-                row_saved, gs_ok, gs_msg = add_purchase(
-                    fecha_compra=fecha_compra,
-                    proveedor=proveedor,
-                    proveedor_detalle=proveedor_detalle,
-                    producto=producto_final,
-                    unidad_medida=unidad_medida,
-                    cantidad=cantidad,
-                    precio_total=precio_total,
-                    empleado=empleado,
-                    nota=nota_compra,
+                producto_final = producto_nuevo.strip() if producto_sel == "Agregar producto nuevo..." else (
+                    "" if producto_sel == product_options[0] else producto_sel
                 )
+            with columns[1]:
+                unidad_sel = st.selectbox("Unidad", unit_options, key=unit_key)
+                unidad_otra = ""
+                if unidad_sel == "otro":
+                    unidad_otra = st.text_input(
+                        "Especifica unidad",
+                        key=f"compra_unidad_otra_{epoch}_{row_id}",
+                    )
+                unidad_final = unidad_otra.strip() if unidad_sel == "otro" else unidad_sel
+            with columns[2]:
+                cantidad = st.number_input(
+                    "Cantidad",
+                    min_value=1,
+                    step=1,
+                    format="%d",
+                    key=quantity_key,
+                )
+            with columns[3]:
+                precio_total = st.number_input(
+                    "Costo total ($)",
+                    min_value=0.0,
+                    step=10.0,
+                    format="%.2f",
+                    key=price_key,
+                )
+            with columns[4]:
+                nota_compra = st.text_input("Nota", key=note_key)
+            with columns[5]:
+                st.write("")
+                remove_row = st.button(
+                    "−",
+                    key=f"quitar_producto_{epoch}_{row_id}",
+                    help="Quitar este producto",
+                    disabled=len(st.session_state.compra_form_rows) == 1,
+                )
+
+            row_inputs.append({
+                "row_id": row_id,
+                "product_selected": producto_sel,
+                "product": producto_final,
+                "new_product": producto_sel == "Agregar producto nuevo...",
+                "unit": unidad_final,
+                "quantity": cantidad,
+                "price": precio_total,
+                "note": nota_compra,
+            })
+            if remove_row:
+                st.session_state.compra_form_rows.remove(row_id)
+                st.rerun()
+
+        add_col, _ = st.columns([1, 3])
+        with add_col:
+            if st.button("Añadir nuevo producto", key=f"anadir_producto_{epoch}"):
+                new_row_id = st.session_state.compra_form_next_row
+                st.session_state.compra_form_next_row += 1
+                st.session_state.compra_form_rows.append(new_row_id)
+                st.rerun()
+
+        if st.button("Guardar compra", type="primary", width="stretch", key=f"btn_guardar_compra_{epoch}"):
+            errors = []
+            items_to_save = []
+            if proveedor == "Otro" and not str(proveedor_detalle).strip():
+                errors.append("Especifica el nombre del proveedor.")
+
+            for item in row_inputs:
+                row_has_values = (
+                    item["product_selected"] != product_options[0]
+                    or item["price"] > 0
+                    or item["note"].strip()
+                    or item["unit"] != "kg"
+                    or item["quantity"] != 1
+                )
+                if not row_has_values:
+                    continue
+                if not item["product"]:
+                    errors.append("Completa el producto en cada fila que tenga datos.")
+                if not item["unit"]:
+                    errors.append(f"Completa la unidad de {item['product'] or 'un producto'}.")
+                if item["quantity"] <= 0 or int(item["quantity"]) != item["quantity"]:
+                    errors.append(f"La cantidad de {item['product'] or 'un producto'} debe ser un entero mayor a cero.")
+                if item["price"] <= 0:
+                    errors.append(f"El costo total de {item['product'] or 'un producto'} debe ser mayor a cero.")
+                if item["product"]:
+                    items_to_save.append(item)
+
+            if not items_to_save:
+                errors.append("Añade al menos un producto con cantidad y costo.")
+            if errors:
+                for error in errors:
+                    st.warning(error)
+            else:
+                saved_rows = []
+                sheets_errors = []
+                for item in items_to_save:
+                    if item["new_product"]:
+                        add_item_to_purchase_catalog(
+                            item["product"],
+                            unidad_default=item["unit"],
+                            proveedor_sugerido=proveedor if proveedor != "Otro" else "Otro",
+                        )
+                    row_saved, gs_ok, gs_msg = add_purchase(
+                        fecha_compra=fecha_compra,
+                        proveedor=proveedor,
+                        proveedor_detalle=proveedor_detalle,
+                        forma_pago=forma_pago,
+                        producto=item["product"],
+                        unidad_medida=item["unit"],
+                        cantidad=item["quantity"],
+                        precio_total=item["price"],
+                        empleado=empleado,
+                        nota=item["note"],
+                    )
+                    saved_rows.append(row_saved)
+                    if not gs_ok:
+                        sheets_errors.append(gs_msg)
+
+                total_saved = sum(row["precio_total"] for row in saved_rows)
                 st.success(
-                    f"Compra guardada ({row_saved['compra_id']}): {row_saved['cantidad']} {row_saved['unidad_medida']} de "
-                    f"{row_saved['producto']} ({row_saved['proveedor_detalle']}) — Total: {money(row_saved['precio_total'])} | "
-                    f"Costo unitario: {money(row_saved['costo_unitario'])}"
+                    f"Se guardaron {len(saved_rows)} productos del ticket de {proveedor_detalle} "
+                    f"por {money(total_saved)} ({forma_pago})."
                 )
-                if gs_ok:
-                    st.toast("Sincronizado con Google Sheets", icon="✅")
+                if sheets_errors:
+                    st.warning(
+                        "El respaldo local se guardó; algunos registros quedaron pendientes de Google Sheets. "
+                        + " ".join(dict.fromkeys(sheets_errors))
+                    )
                 else:
-                    st.caption(f"Respaldo local guardado en CSV. Estado Google Sheets: {gs_msg}")
+                    st.toast("Sincronizado con Google Sheets", icon="✅")
+                st.session_state.compra_form_epoch += 1
+                st.session_state.compra_form_rows = [0]
+                st.session_state.compra_form_next_row = 1
+                st.rerun()
 
     with tab_hist:
         st.subheader("Historial de compras")
         df_p = load_purchases()
         if df_p.empty:
-            st.info("Todavia no hay compras registradas.")
+            st.info("Todavía no hay compras registradas.")
+            st.caption("Los gráficos aparecerán cuando haya registros.")
         else:
+            valid_dates = [value for value in df_p["fecha_compra"].dropna().tolist() if isinstance(value, date)]
+            min_purchase_date = min(valid_dates) if valid_dates else date.today()
+            max_purchase_date = max(valid_dates) if valid_dates else date.today()
             f1, f2, f3 = st.columns([1, 1, 1])
             with f1:
-                filtro_fecha = st.selectbox("Periodo", ["Hoy", "Ultimos 7 dias", "Este mes", "Todas"], key="filtro_compras_periodo")
+                filtro_fecha = st.selectbox(
+                    "Periodo",
+                    ["Hoy", "Últimos 7 días", "Este mes", "Todas", "Fechas específicas"],
+                    key="filtro_compras_periodo",
+                )
             with f2:
                 prov_opts = ["Todos"] + sorted(df_p["proveedor_detalle"].dropna().astype(str).unique().tolist())
                 filtro_prov = st.selectbox("Proveedor", prov_opts, key="filtro_compras_prov")
@@ -2246,15 +2375,34 @@ def render_compras(empleado):
                     else:
                         st.info(sync_msg)
 
-            df_view = df_p.copy()
             hoy = date.today()
             if filtro_fecha == "Hoy":
-                df_view = df_view[df_view["fecha_compra"] == hoy]
-            elif filtro_fecha == "Ultimos 7 dias":
-                df_view = df_view[df_view["fecha_compra"] >= (hoy - timedelta(days=6))]
+                fecha_inicio, fecha_fin = hoy, hoy
+            elif filtro_fecha == "Últimos 7 días":
+                fecha_inicio, fecha_fin = hoy - timedelta(days=6), hoy
             elif filtro_fecha == "Este mes":
-                df_view = df_view[df_view["fecha_compra"] >= hoy.replace(day=1)]
+                fecha_inicio, fecha_fin = hoy.replace(day=1), hoy
+            elif filtro_fecha == "Todas":
+                fecha_inicio, fecha_fin = min_purchase_date, max(max_purchase_date, hoy)
+            else:
+                selected_range = st.date_input(
+                    "Rango de fechas",
+                    value=(min_purchase_date, max_purchase_date),
+                    key="filtro_compras_rango",
+                )
+                if not isinstance(selected_range, (tuple, list)) or len(selected_range) != 2:
+                    st.info("Selecciona una fecha de inicio y una de fin.")
+                    st.stop()
+                fecha_inicio, fecha_fin = selected_range
 
+            if fecha_inicio > fecha_fin:
+                st.warning("La fecha de inicio debe ser anterior o igual a la fecha de fin.")
+                st.stop()
+
+            date_mask = df_p["fecha_compra"].apply(
+                lambda value: pd.notna(value) and fecha_inicio <= value <= fecha_fin
+            )
+            df_view = df_p[date_mask].copy()
             if filtro_prov != "Todos":
                 df_view = df_view[df_view["proveedor_detalle"].astype(str) == filtro_prov]
 
@@ -2263,6 +2411,71 @@ def render_compras(empleado):
             m2.metric("Gasto total en compras", money(df_view["precio_total"].sum()))
             pendientes = int((df_p["sincronizado_gsheets"].astype(str).str.lower() != "si").sum())
             m3.metric("Pendientes Google Sheets", pendientes)
+
+            if df_view.empty:
+                st.info("No hay compras para los filtros seleccionados.")
+            else:
+                st.subheader("Análisis del periodo")
+                supplier_totals = (
+                    df_view.groupby("proveedor_detalle", as_index=False)["precio_total"]
+                    .sum()
+                    .rename(columns={"proveedor_detalle": "Proveedor", "precio_total": "Total"})
+                    .sort_values("Total", ascending=False)
+                )
+                product_totals = (
+                    df_view.groupby("producto", as_index=False)["precio_total"]
+                    .sum()
+                    .rename(columns={"producto": "Producto", "precio_total": "Total"})
+                    .nlargest(10, "Total")
+                )
+                chart_col1, chart_col2 = st.columns(2)
+                with chart_col1:
+                    st.caption("Gasto por proveedor")
+                    st.bar_chart(supplier_totals, x="Proveedor", y="Total")
+                with chart_col2:
+                    st.caption("Top 10 productos por costo total")
+                    st.bar_chart(product_totals, x="Producto", y="Total")
+
+                period_days = (fecha_fin - fecha_inicio).days + 1
+                chart_data = df_view[["fecha_compra", "precio_total"]].copy()
+                chart_data = chart_data[
+                    (chart_data["fecha_compra"] >= fecha_inicio)
+                    & (chart_data["fecha_compra"] <= fecha_fin)
+                ]
+                if period_days >= 14:
+                    chart_start = max(fecha_inicio, fecha_fin - timedelta(days=27))
+                    chart_data = chart_data[chart_data["fecha_compra"] >= chart_start].copy()
+                    chart_data["semana_inicio"] = chart_data["fecha_compra"].apply(
+                        lambda value: value - timedelta(days=value.weekday())
+                    )
+                    last_week = fecha_fin - timedelta(days=fecha_fin.weekday())
+                    week_starts = [last_week - timedelta(weeks=offset) for offset in range(3, -1, -1)]
+                    weekly_totals = (
+                        chart_data.groupby("semana_inicio")["precio_total"]
+                        .sum()
+                        .reindex(week_starts, fill_value=0)
+                        .reset_index()
+                    )
+                    weekly_totals.columns = ["Semana", "Total"]
+                    weekly_totals["Semana"] = weekly_totals["Semana"].apply(
+                        lambda value: value.strftime("%d/%m")
+                    )
+                    st.caption("Compras por semana (últimas 4 semanas del periodo)")
+                    st.bar_chart(weekly_totals, x="Semana", y="Total")
+                else:
+                    daily_totals = (
+                        chart_data.groupby("fecha_compra")["precio_total"]
+                        .sum()
+                        .reindex(pd.date_range(fecha_inicio, fecha_fin, freq="D").date, fill_value=0)
+                        .rename_axis("Fecha")
+                        .reset_index()
+                    )
+                    daily_totals["Fecha"] = daily_totals["Fecha"].apply(
+                        lambda value: value.strftime("%d/%m")
+                    )
+                    daily_totals.columns = ["Fecha", "Total"]
+                    st.caption("Compras por día")
+                    st.bar_chart(daily_totals, x="Fecha", y="Total")
 
             df_show = df_view.sort_values("fecha_hora_registro", ascending=False).copy()
             st.dataframe(
@@ -2273,14 +2486,16 @@ def render_compras(empleado):
                     "compra_id": "ID",
                     "fecha_compra": "Fecha compra",
                     "fecha_hora_registro": "Registrado el",
-                    "proveedor": "Categoria Prov.",
-                    "proveedor_detalle": "Proveedor",
+                    "proveedor": "Proveedor",
+                    "proveedor_detalle": "Nombre del proveedor",
+                    "forma_pago": "Origen del pago",
                     "producto": "Producto",
                     "unidad_medida": "Unidad",
                     "cantidad": st.column_config.NumberColumn("Cantidad", format="%.3f"),
-                    "precio_total": st.column_config.NumberColumn("Precio total", format="$%.2f"),
+                    "precio_total": st.column_config.NumberColumn("Costo total", format="$%.2f"),
                     "costo_unitario": st.column_config.NumberColumn("Costo unitario", format="$%.2f"),
-                    "empleado": "Cajero",
+                    "empleado": "Empleado en turno",
+                    "registrado_por": "Registrado por",
                     "nota": "Nota",
                     "sincronizado_gsheets": "En Google Sheets",
                 },
@@ -2295,18 +2510,17 @@ def render_compras(empleado):
             )
 
     with tab_dicc:
-        st.subheader("Diccionario estandar de productos")
-        st.caption("Manten nombres uniformes para poder analizar compras semanales sin duplicados por ortografia.")
-        full_cat = load_purchase_catalog(include_inactive=True)
+        st.subheader("Diccionario estándar de productos")
+        st.caption("Los nombres uniformes permiten analizar compras sin duplicados por ortografía.")
         edited_cat = st.data_editor(
-            full_cat,
+            full_catalog_df,
             width="stretch",
             hide_index=True,
             num_rows="dynamic",
             column_config={
-                "producto": st.column_config.TextColumn("Nombre estandar del producto", required=True),
-                "unidad_default": st.column_config.SelectboxColumn("Unidad habitual", options=UNIDADES_MEDIDA_COMPRAS, default="kg"),
-                "proveedor_sugerido": st.column_config.SelectboxColumn("Proveedor habitual", options=PROVEEDORES_COMPRAS, default="Torres"),
+                "producto": st.column_config.TextColumn("Nombre estándar del producto", required=True),
+                "unidad_default": st.column_config.SelectboxColumn("Unidad habitual", options=unit_options, default="kg"),
+                "proveedor_sugerido": st.column_config.SelectboxColumn("Proveedor habitual", options=supplier_suggestion_options, default="Torres"),
                 "activo": st.column_config.CheckboxColumn("Activo", default=True),
             },
             key="editor_catalogo_compras",
@@ -2547,7 +2761,12 @@ else:
     st.sidebar.caption("Coloca tu logo en: assets/logo_flauteria.png")
 
 st.sidebar.title("La Flauteria")
-empleado = st.sidebar.selectbox("Empleado en turno", load_team_members())
+empleados_disponibles = load_team_members()
+if empleados_disponibles:
+    empleado = st.sidebar.selectbox("Empleado en turno", empleados_disponibles)
+else:
+    st.sidebar.warning("Activa al menos un empleado en Configuracion > Equipo.")
+    empleado = DEFAULT_EMPLEADOS[0]
 
 page = st.sidebar.radio(
     "Seccion",

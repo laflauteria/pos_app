@@ -37,6 +37,10 @@ En local, coloca la llave en `data/google_service_account.json` y define el dest
 }
 ```
 
+En **Compras**, cada ticket guarda fecha, proveedor y origen del pago una sola vez; sus productos se capturan en filas separadas. La cantidad se registra como entero, la unidad sugerida por el diccionario se puede cambiar, y el historial incluye análisis por periodo, proveedor y producto. El equipo predeterminado es Daniela, Judith R, Ana, Judith D, Andrés, Joice y Laura; los equipos personalizados se conservan.
+
+La app conserva un respaldo local en `data/compras_proveedores.csv` y agrega registros a la pestaña de Google Sheets. La hoja no se usa como fuente de lectura: borrar una fila en Google Sheets no borra el respaldo local y no se replica automáticamente a la app. Se pueden agregar columnas propias; la sincronización las conserva vacías y escribe los campos de la app según el nombre de sus encabezados. Si se elimina o cambia el nombre de un encabezado requerido por la app, esta agregará el campo requerido al final sin borrar las demás columnas o filas.
+
 En Streamlit Community Cloud, abre **App settings → Secrets** y configura ambas secciones. Usa los valores de una llave de cuenta de servicio nueva; no guardes la llave en el repositorio ni la compartas por chat.
 
 ```toml
