@@ -1,0 +1,121 @@
+# Manual operativo de La Flautería POS
+
+Este manual describe el funcionamiento actual de las secciones de la aplicación, dónde se guarda la información y qué revisar cuando una sincronización no se completa.
+
+## Acceso y colaborador
+
+En la versión web, inicia sesión con una cuenta incluida en `app_access.allowed_emails` de Streamlit Secrets. En el menú lateral, selecciona el colaborador que está usando la aplicación. Ese nombre se guarda como responsable en los registros que lo requieren; no es una cuenta individual ni un permiso distinto.
+
+## Secciones de la aplicación
+
+### Ventas / POS
+
+Permite armar pedidos con productos activos del catálogo, seleccionar modificadores, agregar notas, indicar cliente o referencia, tipo de pedido y forma de pago. **Continuar venta** guarda el pedido y muestra una vista previa del ticket del cliente y el de cocina.
+
+- Los pedidos se guardan en `data/pedidos.csv`; esta sección no los sincroniza con Google Sheets.
+- La vista previa del ticket no imprime directamente en una impresora. Si se requiere entregar un ticket impreso, este POS no sustituye por sí solo el flujo de impresión de Kyte.
+- Los productos, precios, categorías y modificadores se administran desde **Configuración**.
+
+### Compras
+
+Tiene tres pestañas internas:
+
+1. **Registrar compra:** captura fecha, proveedor y origen del pago. Un ticket puede contener varios productos; se agrega una fila por producto y todas comparten un identificador de ticket. Cantidad y costo total se capturan en enteros. Si el proveedor es **Otro**, se escribe su nombre solo para ese registro.
+2. **Compras registradas:** permite filtrar por fechas y proveedor, ver totales por proveedor, descargar CSV y editar o eliminar filas. Pulsa **Guardar cambios** para aplicar las modificaciones y sincronizarlas cuando sea posible.
+3. **Diccionario de productos:** administra los nombres estándar, unidades habituales y proveedores sugeridos. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
+
+El origen **Caja registradora** se descuenta automáticamente en el cálculo del corte de caja; **Surtido** no. La compra se conserva localmente en `data/compras_proveedores.csv` y se envía a la hoja de compras configurada. La hoja no se usa como fuente para reconstruir el historial: los cambios hechos directamente en Sheets no se importan a la aplicación. Para editar o eliminar, usa **Compras registradas**.
+
+### Analytics
+
+Muestra el análisis del CSV exportado desde Kyte: tickets, productos vendidos, ventas por día, componentes incluidos en combos y consumo estimado de preparados según las recetas.
+
+- Usa el archivo `.csv` de la [carpeta de exportaciones de Kyte](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link). Debe haber exactamente un CSV legible y contener fecha e `Items Description`.
+- La app consulta la carpeta cada cinco minutos; después de exportar un CSV nuevo, puede tardar ese tiempo en reflejar los datos.
+- Los datos de ventas vienen de Kyte, no de la pestaña **Ventas / POS**.
+- El periodo puede ser de 7 días, 30 días o un rango manual. Los productos o combos que no se puedan interpretar se muestran para revisión.
+- El editor de recetas permite completar gramajes y unidades. El cálculo depende de que esas recetas sean correctas; los productos sin receta o con unidades incompatibles se advierten y no reciben una estimación inventada.
+- Las recetas se guardan en `Catalogo_Gramajes` del Google Sheet de Producción, con respaldo local en `data/catalogo_gramajes_kyte.csv`.
+
+### Producción sugerida
+
+Estima cuánto preparar a partir de las ventas de Kyte y las recetas configuradas. Muestra consumo estimado de los últimos 7 días, promedio diario de los últimos 14 días y producción registrada durante la última semana para comparar la demanda con lo preparado. Se puede cambiar la fecha final del cálculo. No reemplaza el registro real de producción.
+
+### Producción
+
+Registra cantidades enteras o decimales (por ejemplo, `0.5 kg`) de Birria, Pollo preparado, Tinga, Papa con chorizo, Cochinita pibil, Salsa verde para flauta, Salsa suiza, Salsa para enchilada, Carne para enchiladas y Agua.
+
+- Se guarda una fila por fecha en `Produccion_Diaria`, con una columna por preparado.
+- Al abrir la sección, los registros antiguos con una fila por fecha y producto se consolidan al formato diario.
+- El historial permite editar cantidades o eliminar un día. Usa **Guardar cambios de producción** para actualizar la hoja; la eliminación pide confirmación.
+- El respaldo local está en `data/produccion_diaria.csv`. En Analytics, esta producción se compara con el consumo estimado de Kyte.
+
+### Inventario
+
+Registra cuánto hay de los mismos preparados que se capturan en Producción, tanto al **inicio del día** como al **fin del día**. Selecciona la fecha y el momento, captura las cantidades y guarda.
+
+- Inicio y fin se almacenan en una misma fila por fecha, pero en columnas separadas. Guardar un momento conserva el otro.
+- Los campos comienzan en `0.00`; revisa las cantidades antes de guardar para no dejar un cero que no represente las existencias reales.
+- El historial permite editar cantidades o eliminar el registro diario con confirmación.
+- La aplicación crea la pestaña `Inventario` dentro del Google Sheet de Producción cuando la cuenta de servicio tiene permiso de edición. El respaldo local es `data/inventario.csv`.
+- Es un registro manual de existencias; no descuenta automáticamente productos cuando se registra una venta.
+
+### Checador de entradas
+
+Guarda hora de entrada y salida por colaborador y fecha. Los valores iniciales son 8:30 a. m. y 6:00 p. m. El selector usa los colaboradores activos de **Configuración → Equipo**. Si se vuelve a guardar la misma persona y fecha, se actualiza ese registro, no se crea otro.
+
+Los datos se sincronizan en `Checador_Entradas` del [Google Sheet de asistencia](https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing) y se respaldan localmente en `data/checador_entradas.csv`.
+
+### Mermas
+
+Registra **Merma**, **Sobrante** o **Faltante**, con fecha, producto, unidad, cantidad entera y nota opcional. El catálogo incluye salsas, tortillas y guisos; se puede elegir **Otro** y especificar el producto. El historial es de consulta; actualmente esta sección no ofrece controles para editar o eliminar registros.
+
+Los registros se guardan solo en `data/mermas_sobrantes.csv`.
+
+### Corte de caja
+
+Calcula el efectivo esperado y compara el resultado con el efectivo contado. Antes de cerrar, registra todas las compras del día o confirma que no hubo compras. La aplicación suma automáticamente las compras pagadas con **Caja registradora**.
+
+**Efectivo esperado = dinero inicial + venta total - venta con terminal - transferencias - compras de caja registradora.**
+
+Captura montos enteros. El sistema muestra si hay faltante, sobrante o si la caja cuadra, y no permite más de un corte por fecha. Los cortes se guardan en `data/cortes_caja.csv` y en `Cortes_Caja` del [Google Sheet de cortes](https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing). Si un corte queda pendiente, usa **Reintentar sincronización**. Para eliminarlo del historial y de la hoja, selecciónalo y confirma.
+
+### Gestión de pedidos
+
+Permite consultar los pedidos de una fecha y modificar datos generales, forma de pago, tipo o estado. Para corregir productos, cancela el pedido y vuelve a capturarlo. La cancelación requiere motivo; si quien opera es **Admin**, también pide la contraseña administrativa. Los pedidos permanecen en `data/pedidos.csv`.
+
+### Requisición de compras
+
+Prepara una lista de insumos y cantidades para una fecha futura, con nota general opcional. Solo se guardan renglones con medida mayor a cero. La sección muestra el historial y permite descargarlo como CSV; los datos se guardan localmente en `data/requisiciones_compras.csv`, no en Google Sheets.
+
+### Configuración
+
+Incluye dos pestañas:
+
+- **Productos:** administra el catálogo de Ventas / POS: nombre, categoría, precio, tipo, icono o imagen, estado activo y variantes/modificadores. El apartado **Stock** es solo una vista de referencia; el inventario no está conectado a las ventas.
+- **Equipo:** agrega, activa o desactiva colaboradores. La lista se usa en el colaborador del menú lateral y en el checador. Debe quedar al menos un colaborador activo.
+
+El catálogo y sus variantes se guardan localmente en `data/config_productos.csv` y `data/config_variantes.csv`; el equipo se guarda en `data/config_equipo.csv`. Los diccionarios de compras se guardan aparte en `data/catalogo_insumos_compras.csv` y `data/catalogo_proveedores_compras.csv`.
+
+## Google Sheets, Drive y datos locales
+
+| Información | Destino de Google | Respaldo local |
+|---|---|---|
+| Compras | Hoja configurada como `Compras_Proveedores` | `data/compras_proveedores.csv` |
+| Cortes de caja | `Cortes_Caja` del [Sheet de cortes](https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing) | `data/cortes_caja.csv` |
+| Producción, inventario y recetas | `Produccion_Diaria`, `Inventario` y `Catalogo_Gramajes` del [Sheet de Producción](https://docs.google.com/spreadsheets/d/1W_KzdEWaquXj-0AV18xDzjhVw-n_i9JaDlMo1rVbTO8/edit?usp=sharing) | CSV locales de producción, inventario y recetas |
+| Checador | `Checador_Entradas` del [Sheet de asistencia](https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing) | `data/checador_entradas.csv` |
+| Ventas POS, mermas y requisiciones | No se sincronizan con Google Sheets | CSV locales de cada sección |
+| Ventas de Kyte | CSV en la [carpeta de Drive](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link) | Fuente consultada por Analytics |
+
+Para las hojas de cálculo, comparte cada documento con el correo `client_email` de la cuenta de servicio como **Editor**. La hoja de compras se define en `google_sheets.sheet_id_or_url` y `google_sheets.worksheet_name` de Streamlit Secrets; para desarrollo local se puede usar `data/config_google_sheets.json`. La carpeta de Kyte se comparte con `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` como **Lector** y debe estar habilitada Google Drive API. En local, las credenciales se configuran fuera del repositorio; en Streamlit Community Cloud se usan **App settings → Secrets**. Nunca subas llaves o secretos a Git.
+
+La carpeta `data/` está excluida del repositorio. En Streamlit Cloud, los CSV locales pueden ser temporales si el entorno se reinicia; las hojas de Google son el respaldo persistente para los módulos que las sincronizan. No todas las secciones leen Sheets como fuente: revisa el comportamiento descrito en cada sección y realiza los cambios desde la app cuando corresponda.
+
+## Rutina diaria sugerida
+
+1. Al abrir, selecciona el colaborador correcto.
+2. Registra el inventario de inicio.
+3. Durante el día, registra las compras y la producción.
+4. Al cierre, registra el inventario final y completa el corte después de confirmar las compras.
+5. Revisa Analytics o Producción sugerida cuando el CSV de Kyte y sus recetas estén actualizados.

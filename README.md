@@ -4,6 +4,8 @@ Develop a POS app for La Flautería.
 
 Aplicación POS y control de compras de La Flautería, desarrollada con Streamlit.
 
+Consulta la [guía operativa de todas las secciones](docs/manual_operativo.md).
+
 ## Ejecutar
 
 En Windows:
