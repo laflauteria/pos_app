@@ -947,6 +947,7 @@ PROVEEDORES_COMPRAS = [
     "Coca Cola",
     "Panadería",
     "Materias primas",
+    "Tortillería",
     "Otro",
 ]
 
@@ -1012,6 +1013,7 @@ DEFAULT_PURCHASE_CATALOG = [
 
 PURCHASE_COLUMNS = [
     "compra_id",
+    "ticket_id",
     "fecha_compra",
     "fecha_hora_registro",
     "proveedor",
@@ -1238,6 +1240,45 @@ def delete_purchase_from_gsheets(compra_id):
     except Exception as e:
         return False, f"Error eliminando la compra de Google Sheets: {e}"
 
+def update_purchase_in_gsheets(compra_id, updates):
+    ws, err = get_gsheets_worksheet()
+    if ws is None:
+        return False, err
+    try:
+        header = [str(column).strip() for column in ws.row_values(1)]
+        if "compra_id" not in header:
+            return False, "La hoja no tiene la columna compra_id; no se actualizó ningún registro."
+        id_column_values = ws.col_values(header.index("compra_id") + 1)
+        matching_rows = [
+            row_number
+            for row_number, value in enumerate(id_column_values[1:], start=2)
+            if str(value).strip() == str(compra_id).strip()
+        ]
+        if len(matching_rows) != 1:
+            return False, (
+                f"No se encontró una fila única para {compra_id} en Google Sheets; "
+                "no se actualizó el respaldo local."
+            )
+        sheet_row = matching_rows[0]
+        missing_columns = [column for column in updates if column not in header]
+        if missing_columns:
+            return False, (
+                "Faltan columnas en Google Sheets: "
+                + ", ".join(missing_columns)
+                + "; no se actualizó el registro."
+            )
+        from gspread.utils import rowcol_to_a1
+        batch_updates = []
+        for column, value in updates.items():
+            if isinstance(value, (date, datetime)):
+                value = value.isoformat()
+            cell = rowcol_to_a1(sheet_row, header.index(column) + 1)
+            batch_updates.append({"range": cell, "values": [[value]]})
+        ws.batch_update(batch_updates, value_input_option="USER_ENTERED")
+        return True, "Compra actualizada en Google Sheets."
+    except Exception as e:
+        return False, f"Error actualizando la compra en Google Sheets: {e}"
+
 def sync_pending_purchases_to_gsheets():
     df = load_purchases()
     if df.empty:
@@ -1275,18 +1316,22 @@ def load_purchases():
         df[num_col] = pd.to_numeric(df[num_col], errors="coerce").fillna(0.0)
     return df
 
-def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, producto, unidad_medida, cantidad, precio_total, empleado, nota=""):
+def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, producto, unidad_medida, cantidad, precio_total, empleado, nota="", ticket_id=""):
     df = load_purchases()
     cantidad_f = float(cantidad)
     precio_total_f = float(precio_total)
     if cantidad_f <= 0 or not cantidad_f.is_integer():
         raise ValueError("La cantidad de compra debe ser un entero mayor a cero.")
+    if precio_total_f <= 0 or not precio_total_f.is_integer():
+        raise ValueError("El costo total debe ser un entero mayor a cero.")
     costo_unitario_f = round(precio_total_f / cantidad_f, 4) if cantidad_f > 0 else 0.0
     now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     compra_id = f"CMP-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
+    ticket_id = ticket_id or f"TCK-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
 
     row = {
         "compra_id": compra_id,
+        "ticket_id": ticket_id,
         "fecha_compra": fecha_compra.strftime("%Y-%m-%d"),
         "fecha_hora_registro": now_str,
         "proveedor": proveedor,
@@ -1311,6 +1356,77 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, product
     df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
     return row, gs_ok, gs_msg
 
+def update_purchase(compra_id, updates):
+    df = load_purchases()
+    for column in ["cantidad", "precio_total", "costo_unitario"]:
+        df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0.0).astype(float)
+    for column in [
+        "proveedor", "proveedor_detalle", "forma_pago", "producto",
+        "unidad_medida", "empleado", "registrado_por", "nota",
+    ]:
+        df[column] = df[column].astype("string").fillna("")
+    matching = df["compra_id"].astype(str).str.strip() == str(compra_id).strip()
+    if matching.sum() != 1:
+        return False, f"No se encontró una compra única con el ID {compra_id}; no se hizo ningún cambio."
+
+    editable_columns = {
+        "fecha_compra", "proveedor", "proveedor_detalle", "forma_pago", "producto",
+        "unidad_medida", "cantidad", "precio_total", "nota",
+    }
+    if not set(updates).issubset(editable_columns):
+        return False, "La edición contiene campos que no están permitidos."
+    row_index = df.index[matching][0]
+    current = df.loc[row_index].to_dict()
+    current.update(updates)
+
+    proveedor = str(current["proveedor"]).strip()
+    if proveedor not in PROVEEDORES_COMPRAS:
+        return False, "Selecciona un proveedor válido."
+    proveedor_detalle = str(current["proveedor_detalle"]).strip()
+    if proveedor == "Otro" and not proveedor_detalle:
+        return False, "Especifica el nombre del proveedor."
+    current["proveedor_detalle"] = proveedor_detalle if proveedor == "Otro" else proveedor
+    if not str(current["producto"]).strip() or not str(current["unidad_medida"]).strip():
+        return False, "El producto y la unidad son obligatorios."
+    if current["forma_pago"] not in ["Caja registradora", "Surtido"]:
+        return False, "Selecciona un origen de pago válido."
+
+    try:
+        cantidad = float(current["cantidad"])
+        precio_total = float(current["precio_total"])
+    except (TypeError, ValueError):
+        return False, "Cantidad y costo deben ser números enteros."
+    if cantidad <= 0 or not cantidad.is_integer():
+        return False, "La cantidad debe ser un entero mayor a cero."
+    if precio_total <= 0 or not precio_total.is_integer():
+        return False, "El costo total debe ser un entero mayor a cero."
+    current["cantidad"] = cantidad
+    current["precio_total"] = precio_total
+    current["costo_unitario"] = round(precio_total / cantidad, 4)
+    if isinstance(current["fecha_compra"], (date, datetime)):
+        current["fecha_compra"] = current["fecha_compra"].strftime("%Y-%m-%d")
+    else:
+        parsed_date = pd.to_datetime(current["fecha_compra"], errors="coerce")
+        if pd.isna(parsed_date):
+            return False, "Selecciona una fecha válida."
+        current["fecha_compra"] = parsed_date.strftime("%Y-%m-%d")
+
+    changed_columns = {
+        column: current[column]
+        for column in set(updates) | {"proveedor_detalle", "costo_unitario"}
+        if column in current
+    }
+    changed_columns["fecha_compra"] = current["fecha_compra"]
+    if str(current["sincronizado_gsheets"]).strip().lower() == "si":
+        gs_ok, gs_msg = update_purchase_in_gsheets(compra_id, changed_columns)
+        if not gs_ok:
+            return False, gs_msg
+
+    for column, value in changed_columns.items():
+        df.at[row_index, column] = value
+    df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    return True, "Compra actualizada en el historial y en Google Sheets cuando estaba sincronizada."
+
 def delete_purchase(compra_id):
     df = load_purchases()
     matching = df["compra_id"].astype(str).str.strip() == str(compra_id).strip()
@@ -1326,6 +1442,47 @@ def delete_purchase(compra_id):
     df = df.loc[~matching].copy()
     df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
     return True, "Compra eliminada del historial local y de Google Sheets cuando estaba sincronizada."
+
+def apply_purchase_table_changes(df_original, changes):
+    added_rows = changes.get("added_rows", [])
+    if added_rows:
+        return False, "No se pueden añadir compras desde esta tabla; usa la pestaña Registrar compra."
+
+    deleted_rows = {int(row_index) for row_index in changes.get("deleted_rows", [])}
+    edited_rows = changes.get("edited_rows", {})
+    completed = []
+    errors = []
+
+    for row_index, updates in edited_rows.items():
+        row_index = int(row_index)
+        if row_index in deleted_rows or not updates:
+            continue
+        if row_index < 0 or row_index >= len(df_original):
+            errors.append(f"No se encontró el renglón editado {row_index + 1}.")
+            continue
+        compra_id = df_original.iloc[row_index]["compra_id"]
+        ok, message = update_purchase(compra_id, updates)
+        if ok:
+            completed.append(f"actualizada {compra_id}")
+        else:
+            errors.append(f"{compra_id}: {message}")
+
+    for row_index in sorted(deleted_rows, reverse=True):
+        if row_index < 0 or row_index >= len(df_original):
+            errors.append(f"No se encontró el renglón por eliminar {row_index + 1}.")
+            continue
+        compra_id = df_original.iloc[row_index]["compra_id"]
+        ok, message = delete_purchase(compra_id)
+        if ok:
+            completed.append(f"eliminada {compra_id}")
+        else:
+            errors.append(f"{compra_id}: {message}")
+
+    if errors:
+        return False, " ".join(errors + (["Cambios aplicados: " + ", ".join(completed)] if completed else []))
+    if not completed:
+        return True, "No hay cambios pendientes en la tabla."
+    return True, "Cambios guardados: " + ", ".join(completed) + "."
 
 def get_order_items_for_edit(pedido_id):
     df = load_orders(include_cancelled=True)
@@ -2230,7 +2387,7 @@ def render_compras(empleado):
             if st.session_state.get(unit_key) not in unit_options:
                 st.session_state[unit_key] = "kg"
             st.session_state.setdefault(quantity_key, 1)
-            st.session_state.setdefault(price_key, 0.0)
+            st.session_state.setdefault(price_key, "")
             st.session_state.setdefault(note_key, "")
 
             columns = st.columns([1.7, 1.05, 0.7, 1.0, 1.5, 0.35])
@@ -2269,12 +2426,11 @@ def render_compras(empleado):
                     key=quantity_key,
                 )
             with columns[3]:
-                precio_total = st.number_input(
+                precio_total = st.text_input(
                     "Costo total ($)",
-                    min_value=0.0,
-                    step=10.0,
-                    format="%.2f",
                     key=price_key,
+                    help="Escribe el total en pesos enteros, sin centavos.",
+                    placeholder="Ej. 250",
                 )
             with columns[4]:
                 nota_compra = st.text_input("Nota", key=note_key)
@@ -2294,7 +2450,7 @@ def render_compras(empleado):
                 "new_product": producto_sel == "Agregar producto nuevo...",
                 "unit": unidad_final,
                 "quantity": cantidad,
-                "price": precio_total,
+                "price": precio_total.strip(),
                 "note": nota_compra,
             })
             if remove_row:
@@ -2318,7 +2474,7 @@ def render_compras(empleado):
             for item in row_inputs:
                 row_has_values = (
                     item["product_selected"] != product_options[0]
-                    or item["price"] > 0
+                    or item["price"] not in ("", "0")
                     or item["note"].strip()
                     or item["unit"] != "kg"
                     or item["quantity"] != 1
@@ -2331,8 +2487,10 @@ def render_compras(empleado):
                     errors.append(f"Completa la unidad de {item['product'] or 'un producto'}.")
                 if item["quantity"] <= 0 or int(item["quantity"]) != item["quantity"]:
                     errors.append(f"La cantidad de {item['product'] or 'un producto'} debe ser un entero mayor a cero.")
-                if item["price"] <= 0:
-                    errors.append(f"El costo total de {item['product'] or 'un producto'} debe ser mayor a cero.")
+                if not item["price"].isdigit() or int(item["price"] or "0") <= 0:
+                    errors.append(
+                        f"El costo total de {item['product'] or 'un producto'} debe ser un entero mayor a cero."
+                    )
                 if item["product"]:
                     items_to_save.append(item)
 
@@ -2344,6 +2502,7 @@ def render_compras(empleado):
             else:
                 saved_rows = []
                 sheets_errors = []
+                ticket_id = f"TCK-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
                 for item in items_to_save:
                     if item["new_product"]:
                         add_item_to_purchase_catalog(
@@ -2359,9 +2518,10 @@ def render_compras(empleado):
                         producto=item["product"],
                         unidad_medida=item["unit"],
                         cantidad=item["quantity"],
-                        precio_total=item["price"],
+                        precio_total=int(item["price"]),
                         empleado=empleado,
                         nota=item["note"],
+                        ticket_id=ticket_id,
                     )
                     saved_rows.append(row_saved)
                     if not gs_ok:
@@ -2445,6 +2605,45 @@ def render_compras(empleado):
             if filtro_prov != "Todos":
                 df_view = df_view[df_view["proveedor_detalle"].astype(str) == filtro_prov]
 
+            if "purchase_table_status" in st.session_state:
+                status_type, status_message = st.session_state.pop("purchase_table_status")
+                getattr(st, status_type)(status_message)
+
+            st.subheader("Resumen por proveedor")
+            summary_df = df_view.copy()
+            ticket_ids = summary_df["ticket_id"].fillna("").astype(str).str.strip()
+            fallback_ids = summary_df["compra_id"].fillna("").astype(str).str.strip()
+            summary_df["ticket_resumen"] = ticket_ids.where(ticket_ids.ne(""), fallback_ids)
+            supplier_summary = (
+                summary_df.groupby("proveedor_detalle", as_index=False)
+                .agg(
+                    tickets=("ticket_resumen", "nunique"),
+                    total=("precio_total", "sum"),
+                    productos_distintos=("producto", "nunique"),
+                )
+                .rename(columns={
+                    "proveedor_detalle": "Proveedor",
+                    "tickets": "Tickets",
+                    "total": "Total",
+                    "productos_distintos": "Productos distintos",
+                })
+                .sort_values("Total", ascending=False)
+            )
+            st.dataframe(
+                supplier_summary,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Total": st.column_config.NumberColumn("Total", format="$%.0f"),
+                    "Tickets": st.column_config.NumberColumn("Tickets", format="%d"),
+                    "Productos distintos": st.column_config.NumberColumn("Productos distintos", format="%d"),
+                },
+            )
+            if (summary_df["ticket_id"].fillna("").astype(str).str.strip() == "").any():
+                st.caption(
+                    "Los registros antiguos sin identificador de ticket se cuentan individualmente."
+                )
+
             m1, m2, m3 = st.columns(3)
             m1.metric("Registros mostrados", len(df_view))
             m2.metric("Gasto total en compras", money(df_view["precio_total"].sum()))
@@ -2517,28 +2716,107 @@ def render_compras(empleado):
                     st.bar_chart(daily_totals, x="Fecha", y="Total")
 
             df_show = df_view.sort_values("fecha_hora_registro", ascending=False).copy()
-            st.dataframe(
-                df_show,
+            st.caption(
+                "Edita las celdas o elimina filas desde el menú de cada renglón; después pulsa Guardar cambios. "
+                "Los cambios sincronizados también se reflejan en Google Sheets."
+            )
+            editable_columns = [
+                "fecha_compra",
+                "proveedor",
+                "proveedor_detalle",
+                "forma_pago",
+                "producto",
+                "unidad_medida",
+                "cantidad",
+                "precio_total",
+                "empleado",
+                "nota",
+            ]
+            display_columns = [
+                "compra_id",
+                "fecha_hora_registro",
+                *editable_columns,
+                "costo_unitario",
+                "registrado_por",
+                "sincronizado_gsheets",
+            ]
+            df_editable = df_show[display_columns].reset_index(drop=True).copy()
+            for column in [
+                "compra_id", "fecha_hora_registro", "proveedor", "proveedor_detalle",
+                "forma_pago", "producto", "unidad_medida", "empleado", "nota",
+                "registrado_por", "sincronizado_gsheets",
+            ]:
+                df_editable[column] = df_editable[column].astype("string").fillna("")
+            employee_options = list(dict.fromkeys(
+                load_team_members() + df_show["empleado"].dropna().astype(str).tolist()
+            ))
+            st.data_editor(
+                df_editable,
                 width="stretch",
                 hide_index=True,
+                num_rows="dynamic",
+                disabled=[
+                    "compra_id",
+                    "fecha_hora_registro",
+                    "costo_unitario",
+                    "registrado_por",
+                    "sincronizado_gsheets",
+                ],
                 column_config={
-                    "compra_id": "ID",
-                    "fecha_compra": "Fecha compra",
-                    "fecha_hora_registro": "Registrado el",
-                    "proveedor": "Proveedor",
-                    "proveedor_detalle": "Nombre del proveedor",
-                    "forma_pago": "Origen del pago",
-                    "producto": "Producto",
-                    "unidad_medida": "Unidad",
-                    "cantidad": st.column_config.NumberColumn("Cantidad", format="%.3f"),
-                    "precio_total": st.column_config.NumberColumn("Costo total", format="$%.2f"),
-                    "costo_unitario": st.column_config.NumberColumn("Costo unitario", format="$%.2f"),
-                    "empleado": "Empleado en turno",
-                    "registrado_por": "Registrado por",
-                    "nota": "Nota",
-                    "sincronizado_gsheets": "En Google Sheets",
+                    "compra_id": st.column_config.TextColumn("ID"),
+                    "fecha_hora_registro": st.column_config.TextColumn("Registrado el"),
+                    "fecha_compra": st.column_config.DateColumn("Fecha compra", required=True),
+                    "proveedor": st.column_config.SelectboxColumn(
+                        "Proveedor",
+                        options=PROVEEDORES_COMPRAS,
+                        required=True,
+                    ),
+                    "proveedor_detalle": st.column_config.TextColumn("Nombre del proveedor"),
+                    "forma_pago": st.column_config.SelectboxColumn(
+                        "Origen del pago",
+                        options=["Caja registradora", "Surtido"],
+                        required=True,
+                    ),
+                    "producto": st.column_config.TextColumn("Producto", required=True),
+                    "unidad_medida": st.column_config.TextColumn("Unidad", required=True),
+                    "cantidad": st.column_config.NumberColumn(
+                        "Cantidad",
+                        min_value=1,
+                        step=1,
+                        format="%d",
+                        required=True,
+                    ),
+                    "precio_total": st.column_config.NumberColumn(
+                        "Costo total",
+                        min_value=1,
+                        step=1,
+                        format="$%.0f",
+                        required=True,
+                    ),
+                    "empleado": st.column_config.SelectboxColumn(
+                        "Empleado en turno",
+                        options=employee_options,
+                        required=True,
+                    ),
+                    "costo_unitario": st.column_config.NumberColumn(
+                        "Costo unitario",
+                        format="$%.2f",
+                    ),
+                    "registrado_por": st.column_config.TextColumn("Registrado por"),
+                    "sincronizado_gsheets": st.column_config.TextColumn("En Google Sheets"),
+                    "nota": st.column_config.TextColumn("Nota"),
                 },
+                key="editor_compras_registradas",
             )
+            if st.button("Guardar cambios", type="primary", key="btn_guardar_edicion_compras"):
+                editor_changes = st.session_state.get("editor_compras_registradas", {})
+                ok, message = apply_purchase_table_changes(
+                    df_show.reset_index(drop=True),
+                    editor_changes,
+                )
+                st.session_state["purchase_table_status"] = ("success" if ok else "error", message)
+                st.session_state.pop("editor_compras_registradas", None)
+                st.rerun()
 
             st.download_button(
                 "Descargar compras CSV",
@@ -2547,62 +2825,6 @@ def render_compras(empleado):
                 mime="text/csv",
                 width="stretch",
             )
-
-            st.divider()
-            st.subheader("Eliminar una compra")
-            st.caption(
-                "Cada renglón corresponde a un producto. Para corregir un error, elimina ese renglón "
-                "y registra nuevamente el producto con los datos correctos."
-            )
-            has_purchase_id = (
-                df_show["compra_id"].notna()
-                & df_show["compra_id"].astype(str).str.strip().ne("")
-                & df_show["compra_id"].astype(str).str.lower().ne("nan")
-            )
-            deletable_purchases = df_show[has_purchase_id]
-            if deletable_purchases.empty:
-                st.info("No hay compras con un ID válido para eliminar.")
-            else:
-                purchase_labels = {
-                    str(row["compra_id"]): (
-                        f'{row["fecha_compra"]} · {row["proveedor_detalle"]} · '
-                        f'{row["producto"]} · {money(row["precio_total"])} · {row["compra_id"]}'
-                    )
-                    for _, row in deletable_purchases.iterrows()
-                }
-                selected_purchase_id = st.selectbox(
-                    "Selecciona el renglón de producto",
-                    options=list(purchase_labels),
-                    format_func=lambda compra_id: purchase_labels[compra_id],
-                    key="compra_eliminar_seleccion",
-                )
-                confirmation_key = "compra_eliminar_confirmacion"
-                if st.session_state.get(confirmation_key) == selected_purchase_id:
-                    st.warning(
-                        "Esta acción no se puede deshacer desde la app. Se eliminará solo este producto "
-                        "del ticket, no los demás productos del mismo ticket."
-                    )
-                    confirm_col, cancel_col = st.columns(2)
-                    with confirm_col:
-                        if st.button(
-                            "Sí, eliminar compra",
-                            type="primary",
-                            key="btn_confirmar_eliminar_compra",
-                        ):
-                            deleted, delete_msg = delete_purchase(selected_purchase_id)
-                            st.session_state.pop(confirmation_key, None)
-                            if deleted:
-                                st.success(delete_msg)
-                                st.rerun()
-                            else:
-                                st.error(delete_msg)
-                    with cancel_col:
-                        if st.button("Cancelar", key="btn_cancelar_eliminar_compra"):
-                            st.session_state.pop(confirmation_key, None)
-                            st.rerun()
-                elif st.button("Preparar eliminación", key="btn_preparar_eliminar_compra"):
-                    st.session_state[confirmation_key] = selected_purchase_id
-                    st.rerun()
 
     with tab_dicc:
         st.subheader("Diccionario estándar de productos")
