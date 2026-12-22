@@ -1027,7 +1027,7 @@ PURCHASE_COLUMNS = [
     "cantidad",
     "precio_total",
     "costo_unitario",
-    "empleado",
+    "colaborador",
     "registrado_por",
     "nota",
     "sincronizado_gsheets",
@@ -1243,6 +1243,9 @@ def get_gsheets_worksheet():
         if not existing_header:
             ws.append_row(PURCHASE_COLUMNS, value_input_option="RAW")
         else:
+            if "colaborador" not in existing_header and "empleado" in existing_header:
+                existing_header[existing_header.index("empleado")] = "colaborador"
+                ws.update([existing_header], "A1", value_input_option="RAW")
             missing_columns = [column for column in PURCHASE_COLUMNS if column not in existing_header]
             if missing_columns:
                 updated_header = existing_header + missing_columns
@@ -1285,7 +1288,7 @@ def delete_purchase_from_gsheets(compra_id):
             if str(value).strip() == str(compra_id).strip()
         ]
         if not matching_rows:
-            return False, f"No se encontró la compra {compra_id} en Google Sheets; no se eliminó el respaldo local."
+            return True, f"La compra {compra_id} ya no estaba en Google Sheets."
         if len(matching_rows) > 1:
             return False, f"Hay varias filas con el ID {compra_id} en Google Sheets; no se eliminó ninguna."
         ws.delete_rows(matching_rows[0])
@@ -1361,6 +1364,14 @@ def load_purchases():
     if not PURCHASES_FILE.exists():
         return pd.DataFrame(columns=PURCHASE_COLUMNS)
     df = pd.read_csv(PURCHASES_FILE)
+    if "colaborador" not in df.columns:
+        df["colaborador"] = df["empleado"] if "empleado" in df.columns else ""
+    elif "empleado" in df.columns:
+        collaborator_values = df["colaborador"].fillna("").astype(str).str.strip()
+        legacy_values = df["empleado"].fillna("").astype(str).str.strip()
+        df["colaborador"] = collaborator_values.where(collaborator_values != "", legacy_values)
+    if "empleado" in df.columns:
+        df = df.drop(columns=["empleado"])
     for col in PURCHASE_COLUMNS:
         if col not in df.columns:
             df[col] = ""
@@ -1369,7 +1380,7 @@ def load_purchases():
         df[num_col] = pd.to_numeric(df[num_col], errors="coerce").fillna(0.0)
     return df
 
-def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, producto, unidad_medida, cantidad, precio_total, empleado, nota="", ticket_id=""):
+def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, producto, unidad_medida, cantidad, precio_total, colaborador, nota="", ticket_id=""):
     df = load_purchases()
     cantidad_f = float(cantidad)
     precio_total_f = float(precio_total)
@@ -1395,8 +1406,8 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, product
         "cantidad": cantidad_f,
         "precio_total": precio_total_f,
         "costo_unitario": costo_unitario_f,
-        "empleado": empleado,
-        "registrado_por": empleado,
+        "colaborador": colaborador,
+        "registrado_por": colaborador,
         "nota": nota.strip(),
         "sincronizado_gsheets": "No",
     }
@@ -1415,7 +1426,7 @@ def update_purchase(compra_id, updates):
         df[column] = pd.to_numeric(df[column], errors="coerce").fillna(0.0).astype(float)
     for column in [
         "proveedor", "proveedor_detalle", "forma_pago", "producto",
-        "unidad_medida", "empleado", "registrado_por", "nota",
+        "unidad_medida", "colaborador", "registrado_por", "nota",
     ]:
         df[column] = df[column].astype("string").fillna("")
     matching = df["compra_id"].astype(str).str.strip() == str(compra_id).strip()
@@ -1424,7 +1435,7 @@ def update_purchase(compra_id, updates):
 
     editable_columns = {
         "fecha_compra", "proveedor", "proveedor_detalle", "forma_pago", "producto",
-        "unidad_medida", "cantidad", "precio_total", "nota",
+        "unidad_medida", "cantidad", "precio_total", "colaborador", "nota",
     }
     if not set(updates).issubset(editable_columns):
         return False, "La edición contiene campos que no están permitidos."
@@ -1437,6 +1448,10 @@ def update_purchase(compra_id, updates):
     existing_proveedor = str(df.at[row_index, "proveedor"]).strip()
     if proveedor not in all_supplier_names + [OTRO_PROVEEDOR] and proveedor != existing_proveedor:
         return False, "Selecciona un proveedor válido."
+    collaborator = str(current["colaborador"]).strip()
+    existing_collaborator = str(df.at[row_index, "colaborador"]).strip()
+    if collaborator not in load_team_members() and collaborator != existing_collaborator:
+        return False, "Selecciona un colaborador válido."
     proveedor_detalle = str(current["proveedor_detalle"]).strip()
     if proveedor == "Otro" and not proveedor_detalle:
         return False, "Especifica el nombre del proveedor."
@@ -1774,7 +1789,7 @@ def open_order_detail(pedido_id):
     st.write(f"**Pago:** {first['metodo_pago']}")
     st.write(f"**Tipo:** {first['tipo_pedido']}")
     st.write(f"**Cliente:** {first['cliente']}")
-    st.write(f"**Empleado:** {first['empleado']}")
+    st.write(f"**Colaborador:** {first['empleado']}")
     st.write(f"**Total:** {money(detail['total_pedido'].max())}")
     if str(first.get("cancelado", "No")) == "Si":
         st.error(f"Cancelado. Motivo: {first.get('motivo_cancelacion', '')}")
@@ -1841,7 +1856,7 @@ def render_pos(empleado):
     with cart_col:
         with st.container(border=True):
             st.markdown('<div class="cart-title">Pedido actual</div>', unsafe_allow_html=True)
-            st.caption(f"Empleado: {empleado}")
+            st.caption(f"Colaborador: {empleado}")
 
             if not st.session_state.cart:
                 st.info("No item")
@@ -2579,7 +2594,7 @@ def render_compras(empleado):
                         unidad_medida=item["unit"],
                         cantidad=item["quantity"],
                         precio_total=int(item["price"]),
-                        empleado=empleado,
+                        colaborador=empleado,
                         nota=item["note"],
                         ticket_id=ticket_id,
                     )
@@ -2789,7 +2804,7 @@ def render_compras(empleado):
                 "unidad_medida",
                 "cantidad",
                 "precio_total",
-                "empleado",
+                "colaborador",
                 "nota",
             ]
             display_columns = [
@@ -2803,12 +2818,12 @@ def render_compras(empleado):
             df_editable = df_show[display_columns].reset_index(drop=True).copy()
             for column in [
                 "compra_id", "fecha_hora_registro", "proveedor", "proveedor_detalle",
-                "forma_pago", "producto", "unidad_medida", "empleado", "nota",
+                "forma_pago", "producto", "unidad_medida", "colaborador", "nota",
                 "registrado_por", "sincronizado_gsheets",
             ]:
                 df_editable[column] = df_editable[column].astype("string").fillna("")
-            employee_options = list(dict.fromkeys(
-                load_team_members() + df_show["empleado"].dropna().astype(str).tolist()
+            collaborator_options = list(dict.fromkeys(
+                load_team_members() + df_show["colaborador"].dropna().astype(str).tolist()
             ))
             st.data_editor(
                 df_editable,
@@ -2855,9 +2870,9 @@ def render_compras(empleado):
                         format="$%.0f",
                         required=True,
                     ),
-                    "empleado": st.column_config.SelectboxColumn(
-                        "Empleado en turno",
-                        options=employee_options,
+                    "colaborador": st.column_config.SelectboxColumn(
+                        "Colaborador",
+                        options=collaborator_options,
                         required=True,
                     ),
                     "costo_unitario": st.column_config.NumberColumn(
@@ -3143,7 +3158,7 @@ def render_configuracion():
             hide_index=True,
             num_rows="dynamic",
             column_config={
-                "empleado": st.column_config.TextColumn("Empleado"),
+                "empleado": st.column_config.TextColumn("Colaborador"),
                 "activo": st.column_config.CheckboxColumn("Activo"),
             },
             key="editor_equipo_config"
@@ -3177,9 +3192,9 @@ else:
 st.sidebar.title("La Flauteria")
 empleados_disponibles = load_team_members()
 if empleados_disponibles:
-    empleado = st.sidebar.selectbox("Empleado en turno", empleados_disponibles)
+    empleado = st.sidebar.selectbox("Colaborador en turno", empleados_disponibles)
 else:
-    st.sidebar.warning("Activa al menos un empleado en Configuracion > Equipo.")
+    st.sidebar.warning("Activa al menos un colaborador en Configuracion > Equipo.")
     empleado = DEFAULT_EMPLEADOS[0]
 
 page = st.sidebar.radio(
