@@ -1215,6 +1215,29 @@ def append_purchase_to_gsheets(row_dict):
     except Exception as e:
         return False, f"Error escribiendo fila en Google Sheets: {e}"
 
+def delete_purchase_from_gsheets(compra_id):
+    ws, err = get_gsheets_worksheet()
+    if ws is None:
+        return False, err
+    try:
+        header = [str(column).strip() for column in ws.row_values(1)]
+        if "compra_id" not in header:
+            return False, "La hoja no tiene la columna compra_id; no se eliminó ningún registro."
+        id_column_values = ws.col_values(header.index("compra_id") + 1)
+        matching_rows = [
+            row_number
+            for row_number, value in enumerate(id_column_values[1:], start=2)
+            if str(value).strip() == str(compra_id).strip()
+        ]
+        if not matching_rows:
+            return False, f"No se encontró la compra {compra_id} en Google Sheets; no se eliminó el respaldo local."
+        if len(matching_rows) > 1:
+            return False, f"Hay varias filas con el ID {compra_id} en Google Sheets; no se eliminó ninguna."
+        ws.delete_rows(matching_rows[0])
+        return True, "Compra eliminada de Google Sheets."
+    except Exception as e:
+        return False, f"Error eliminando la compra de Google Sheets: {e}"
+
 def sync_pending_purchases_to_gsheets():
     df = load_purchases()
     if df.empty:
@@ -1287,6 +1310,22 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, product
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
     return row, gs_ok, gs_msg
+
+def delete_purchase(compra_id):
+    df = load_purchases()
+    matching = df["compra_id"].astype(str).str.strip() == str(compra_id).strip()
+    if matching.sum() != 1:
+        return False, f"No se encontró una compra única con el ID {compra_id}; no se hizo ningún cambio."
+
+    purchase = df.loc[matching].iloc[0]
+    if str(purchase["sincronizado_gsheets"]).strip().lower() == "si":
+        gs_ok, gs_msg = delete_purchase_from_gsheets(compra_id)
+        if not gs_ok:
+            return False, gs_msg
+
+    df = df.loc[~matching].copy()
+    df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    return True, "Compra eliminada del historial local y de Google Sheets cuando estaba sincronizada."
 
 def get_order_items_for_edit(pedido_id):
     df = load_orders(include_cancelled=True)
@@ -2508,6 +2547,62 @@ def render_compras(empleado):
                 mime="text/csv",
                 width="stretch",
             )
+
+            st.divider()
+            st.subheader("Eliminar una compra")
+            st.caption(
+                "Cada renglón corresponde a un producto. Para corregir un error, elimina ese renglón "
+                "y registra nuevamente el producto con los datos correctos."
+            )
+            has_purchase_id = (
+                df_show["compra_id"].notna()
+                & df_show["compra_id"].astype(str).str.strip().ne("")
+                & df_show["compra_id"].astype(str).str.lower().ne("nan")
+            )
+            deletable_purchases = df_show[has_purchase_id]
+            if deletable_purchases.empty:
+                st.info("No hay compras con un ID válido para eliminar.")
+            else:
+                purchase_labels = {
+                    str(row["compra_id"]): (
+                        f'{row["fecha_compra"]} · {row["proveedor_detalle"]} · '
+                        f'{row["producto"]} · {money(row["precio_total"])} · {row["compra_id"]}'
+                    )
+                    for _, row in deletable_purchases.iterrows()
+                }
+                selected_purchase_id = st.selectbox(
+                    "Selecciona el renglón de producto",
+                    options=list(purchase_labels),
+                    format_func=lambda compra_id: purchase_labels[compra_id],
+                    key="compra_eliminar_seleccion",
+                )
+                confirmation_key = "compra_eliminar_confirmacion"
+                if st.session_state.get(confirmation_key) == selected_purchase_id:
+                    st.warning(
+                        "Esta acción no se puede deshacer desde la app. Se eliminará solo este producto "
+                        "del ticket, no los demás productos del mismo ticket."
+                    )
+                    confirm_col, cancel_col = st.columns(2)
+                    with confirm_col:
+                        if st.button(
+                            "Sí, eliminar compra",
+                            type="primary",
+                            key="btn_confirmar_eliminar_compra",
+                        ):
+                            deleted, delete_msg = delete_purchase(selected_purchase_id)
+                            st.session_state.pop(confirmation_key, None)
+                            if deleted:
+                                st.success(delete_msg)
+                                st.rerun()
+                            else:
+                                st.error(delete_msg)
+                    with cancel_col:
+                        if st.button("Cancelar", key="btn_cancelar_eliminar_compra"):
+                            st.session_state.pop(confirmation_key, None)
+                            st.rerun()
+                elif st.button("Preparar eliminación", key="btn_preparar_eliminar_compra"):
+                    st.session_state[confirmation_key] = selected_purchase_id
+                    st.rerun()
 
     with tab_dicc:
         st.subheader("Diccionario estándar de productos")

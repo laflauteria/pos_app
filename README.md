@@ -41,6 +41,8 @@ En **Compras**, cada ticket guarda fecha, proveedor y origen del pago una sola v
 
 La app conserva un respaldo local en `data/compras_proveedores.csv` y agrega registros a la pestaña de Google Sheets. La hoja no se usa como fuente de lectura: borrar una fila en Google Sheets no borra el respaldo local y no se replica automáticamente a la app. Se pueden agregar columnas propias; la sincronización las conserva vacías y escribe los campos de la app según el nombre de sus encabezados. Si se elimina o cambia el nombre de un encabezado requerido por la app, esta agregará el campo requerido al final sin borrar las demás columnas o filas.
 
+Para borrar una compra de prueba o corregir un dato, usa **Compras registradas → Eliminar una compra**. La app pide confirmación y elimina el renglón del producto del historial; si ya estaba sincronizado, también lo elimina de Google Sheets. Para corregirlo, registra de nuevo ese producto con los datos correctos. Los demás productos del mismo ticket no se afectan. Si la compra no aparece en el historial de la app, solo existe en la hoja y debe borrarse directamente allí.
+
 En Streamlit Community Cloud, abre **App settings → Secrets** y configura ambas secciones. Usa los valores de una llave de cuenta de servicio nueva; no guardes la llave en el repositorio ni la compartas por chat.
 
 ```toml
