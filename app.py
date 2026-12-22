@@ -42,6 +42,7 @@ CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJ
 CASH_CUTS_WORKSHEET_NAME = "Cortes_Caja"
 PRODUCTION_SHEET_URL = "https://docs.google.com/spreadsheets/d/1W_KzdEWaquXj-0AV18xDzjhVw-n_i9JaDlMo1rVbTO8/edit?usp=sharing"
 PRODUCTION_WORKSHEET_NAME = "Produccion_Diaria"
+ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing"
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
 KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
 KYTE_SALES_FOLDER_ID = "18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2"
@@ -1299,18 +1300,43 @@ def combine_local_and_sheet_records(local_dataframe, sheet_records, key_column, 
 
 def load_production():
     columns = PRODUCTION_SHEET_COLUMNS
-    local = load_local_records(PRODUCTION_FILE, columns)
+    local_raw = pd.read_csv(PRODUCTION_FILE) if PRODUCTION_FILE.exists() else pd.DataFrame()
+    local = normalize_production_records(local_raw)
+    if not local_raw.empty and (
+        local_raw.columns.tolist() != columns
+        or local_raw["fecha"].duplicated().any()
+    ):
+        local.to_csv(PRODUCTION_FILE, index=False, encoding="utf-8-sig")
+
     records, error = read_production_sheet_records()
-    dataframe = combine_local_and_sheet_records(
-        local,
-        records,
-        "produccion_id",
-        columns,
-    )
+    sheet = normalize_production_records(pd.DataFrame(records))
+    dataframe = pd.concat([sheet, local], ignore_index=True)
     if not dataframe.empty:
+        dataframe = dataframe.drop_duplicates(subset=["fecha"], keep="last")
         dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
-        dataframe["cantidad"] = pd.to_numeric(dataframe["cantidad"], errors="coerce").fillna(0)
-    return dataframe, error
+        for item in PRODUCTION_ITEMS:
+            column = production_column_for_item(item)
+            dataframe[column] = pd.to_numeric(dataframe[column], errors="coerce")
+        dataframe = dataframe.sort_values("fecha", ascending=False).reset_index(drop=True)
+    return dataframe[columns], error
+
+def production_to_long(dataframe):
+    columns = ["fecha", "producto_preparado", "cantidad", "unidad"]
+    if dataframe.empty:
+        return pd.DataFrame(columns=columns)
+    rows = []
+    for item in PRODUCTION_ITEMS:
+        column = production_column_for_item(item)
+        if column not in dataframe.columns:
+            continue
+        for _, row in dataframe.iterrows():
+            rows.append({
+                "fecha": row["fecha"],
+                "producto_preparado": item["producto"],
+                "cantidad": pd.to_numeric(row[column], errors="coerce"),
+                "unidad": item["unidad"],
+            })
+    return pd.DataFrame(rows, columns=columns)
 
 def load_attendance():
     columns = ATTENDANCE_SHEET_COLUMNS
@@ -1363,30 +1389,25 @@ def upsert_records_to_worksheet(worksheet, records, key_column):
         worksheet.append_rows(additions, value_input_option="RAW")
 
 def save_production_day(fecha_produccion, quantities, registrado_por):
-    dataframe = load_local_records(PRODUCTION_FILE, PRODUCTION_SHEET_COLUMNS)
-    dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+    dataframe, _ = load_production()
     day_key = fecha_produccion.isoformat()
     dataframe = dataframe[dataframe["fecha"] != fecha_produccion].copy()
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    records = []
+    record = {
+        "fecha": day_key,
+        "registrado_por": registrado_por,
+        "fecha_hora_registro": timestamp,
+    }
     for item in PRODUCTION_ITEMS:
         product = item["producto"]
-        records.append({
-            "produccion_id": f"{day_key}|{product}",
-            "fecha": day_key,
-            "producto_preparado": product,
-            "cantidad": int(quantities.get(product, 0)),
-            "unidad": item["unidad"],
-            "registrado_por": registrado_por,
-            "fecha_hora_registro": timestamp,
-        })
-    dataframe = pd.concat([dataframe, pd.DataFrame(records)], ignore_index=True)
+        record[production_column_for_item(item)] = float(quantities.get(product, 0))
+    dataframe = pd.concat([dataframe, pd.DataFrame([record])], ignore_index=True)
     dataframe.to_csv(PRODUCTION_FILE, index=False, encoding="utf-8-sig")
     worksheet, error = get_production_worksheet()
     if error:
         return False, f"Producción guardada localmente, pero no se sincronizó: {error}"
     try:
-        upsert_records_to_worksheet(worksheet, records, "produccion_id")
+        upsert_records_to_worksheet(worksheet, [record], "fecha")
         read_production_sheet_records.clear()
         return True, "Producción guardada y sincronizada con Google Sheets."
     except Exception as error:
@@ -1851,10 +1872,14 @@ def load_gsheets_credentials(Credentials, scopes):
         return Credentials.from_service_account_file(str(GSHEETS_CREDS_FILE), scopes=scopes)
     return None
 
-PRODUCTION_SHEET_COLUMNS = [
-    "produccion_id", "fecha", "producto_preparado", "cantidad", "unidad",
-    "registrado_por", "fecha_hora_registro",
-]
+def production_column_for_item(item):
+    return f"{item['producto']} ({item['unidad']})"
+
+PRODUCTION_SHEET_COLUMNS = (
+    ["fecha"]
+    + [production_column_for_item(item) for item in PRODUCTION_ITEMS]
+    + ["registrado_por", "fecha_hora_registro"]
+)
 ATTENDANCE_SHEET_COLUMNS = [
     "registro_id", "fecha", "colaborador", "hora_entrada", "hora_salida",
     "registrado_por", "fecha_hora_registro",
@@ -1906,16 +1931,118 @@ def get_named_gsheets_worksheet(sheet_url, worksheet_name, columns):
     except Exception as error:
         return None, f"Error conectando a {worksheet_name} en Google Sheets: {error}"
 
+def normalize_production_records(dataframe):
+    columns = PRODUCTION_SHEET_COLUMNS
+    if dataframe.empty or "fecha" not in dataframe.columns:
+        return pd.DataFrame(columns=columns)
+
+    source = dataframe.copy()
+    source["fecha"] = pd.to_datetime(source["fecha"], errors="coerce").dt.date
+    source = source[source["fecha"].notna()].copy()
+    if source.empty:
+        return pd.DataFrame(columns=columns)
+
+    product_columns = {
+        item["producto"]: production_column_for_item(item)
+        for item in PRODUCTION_ITEMS
+    }
+    is_legacy_format = {"producto_preparado", "cantidad"}.issubset(source.columns)
+    rows = []
+    for production_date, day_records in source.groupby("fecha", sort=True):
+        record = {column: "" for column in columns}
+        record["fecha"] = production_date.isoformat()
+        if is_legacy_format:
+            for _, old_record in day_records.iterrows():
+                product = str(old_record["producto_preparado"]).strip()
+                product_column = product_columns.get(product)
+                if product_column:
+                    quantity = pd.to_numeric(old_record["cantidad"], errors="coerce")
+                    if pd.notna(quantity):
+                        record[product_column] = float(quantity)
+        else:
+            for item in PRODUCTION_ITEMS:
+                product_column = production_column_for_item(item)
+                source_column = (
+                    product_column
+                    if product_column in day_records.columns
+                    else item["producto"]
+                )
+                if source_column not in day_records.columns:
+                    continue
+                non_empty = day_records[source_column].dropna()
+                non_empty = non_empty[non_empty.astype(str).str.strip() != ""]
+                if not non_empty.empty:
+                    record[product_column] = pd.to_numeric(
+                        non_empty.iloc[-1],
+                        errors="coerce",
+                    )
+
+        for column in ("registrado_por", "fecha_hora_registro"):
+            if column in day_records.columns:
+                non_empty = day_records[column].dropna()
+                non_empty = non_empty[non_empty.astype(str).str.strip() != ""]
+                if not non_empty.empty:
+                    record[column] = str(non_empty.iloc[-1])
+        if "registrado_por" not in day_records.columns and "empleado" in day_records.columns:
+            non_empty = day_records["empleado"].dropna()
+            if not non_empty.empty:
+                record["registrado_por"] = str(non_empty.iloc[-1])
+        rows.append(record)
+
+    return pd.DataFrame(rows, columns=columns)
+
+def migrate_production_worksheet(worksheet):
+    values = worksheet.get_all_values()
+    headers = [str(value).strip() for value in (values[0] if values else [])]
+    if not headers:
+        worksheet.append_row(PRODUCTION_SHEET_COLUMNS, value_input_option="RAW")
+        return
+
+    records = [
+        dict(zip(headers, row + [""] * max(0, len(headers) - len(row))))
+        for row in values[1:]
+        if any(str(value).strip() for value in row)
+    ]
+    daily = normalize_production_records(pd.DataFrame(records))
+    data_row_count = len(records)
+    if headers == PRODUCTION_SHEET_COLUMNS and len(daily) == data_row_count:
+        return
+
+    matrix = [PRODUCTION_SHEET_COLUMNS]
+    for record in daily.to_dict("records"):
+        matrix.append([
+            value.isoformat() if isinstance(value, date)
+            else "" if pd.isna(value)
+            else value
+            for value in [record.get(column, "") for column in PRODUCTION_SHEET_COLUMNS]
+        ])
+    worksheet.resize(
+        rows=max(worksheet.row_count, len(matrix)),
+        cols=max(worksheet.col_count, len(PRODUCTION_SHEET_COLUMNS)),
+    )
+    worksheet.update(matrix, "A1", value_input_option="RAW")
+    worksheet.resize(
+        rows=max(1, len(matrix)),
+        cols=len(PRODUCTION_SHEET_COLUMNS),
+    )
+
 def get_production_worksheet():
-    return get_named_gsheets_worksheet(
+    worksheet, error = get_named_gsheets_worksheet(
         PRODUCTION_SHEET_URL,
         PRODUCTION_WORKSHEET_NAME,
         PRODUCTION_SHEET_COLUMNS,
     )
+    if error:
+        return None, error
+    try:
+        migrate_production_worksheet(worksheet)
+    except Exception as migration_error:
+        return None, f"No se pudo migrar la hoja a una fila por día: {migration_error}"
+    return worksheet, None
 
 def get_attendance_worksheet():
     return get_named_gsheets_worksheet(
-        PRODUCTION_SHEET_URL,
+        ATTENDANCE_SHEET_URL,
         ATTENDANCE_WORKSHEET_NAME,
         ATTENDANCE_SHEET_COLUMNS,
     )
@@ -3030,11 +3157,12 @@ def render_analytics():
     production, production_error = load_production()
     if production_error:
         st.warning(f"No pude leer toda la producción de Google Sheets: {production_error}")
-    production_period = production[
-        production["fecha"].apply(
+    production_long = production_to_long(production)
+    production_period = production_long[
+        production_long["fecha"].apply(
             lambda value: isinstance(value, date) and start_date <= value <= end_date
         )
-    ] if not production.empty else production
+    ] if not production_long.empty else production_long
     actual = (
         production_period.groupby("producto_preparado", as_index=False)["cantidad"]
         .sum()
@@ -3117,12 +3245,13 @@ def render_produccion_sugerida():
     production, production_error = load_production()
     if production_error:
         st.warning(f"No pude leer toda la producción de Google Sheets: {production_error}")
-    production_period = production[
-        production["fecha"].apply(
+    production_long = production_to_long(production)
+    production_period = production_long[
+        production_long["fecha"].apply(
             lambda value: isinstance(value, date)
             and last_week_start <= value <= reference_date
         )
-    ] if not production.empty else production
+    ] if not production_long.empty else production_long
     actual = (
         production_period.groupby("producto_preparado", as_index=False)["cantidad"]
         .sum()
@@ -3524,7 +3653,7 @@ def render_checador(empleado):
     st.markdown('<div class="section-title">Checador de entradas</div>', unsafe_allow_html=True)
     st.info(
         "Cada registro representa la entrada y salida de una persona en una fecha. "
-        "Se guarda en la pestaña Checador_Entradas del mismo Google Sheet de Producción."
+        "Se guarda en la pestaña Checador_Entradas del Google Sheet de asistencia."
     )
     members = load_team_members()
     if not members:
@@ -3599,7 +3728,7 @@ def render_checador(empleado):
 def render_produccion(empleado):
     st.markdown('<div class="section-title">Producción</div>', unsafe_allow_html=True)
     st.info(
-        "Registra en enteros lo preparado en el día. Los datos se sincronizan con "
+        "Registra cantidades enteras o decimales (por ejemplo, 0.5 kg). Los datos se sincronizan con "
         "la pestaña Produccion_Diaria del Google Sheet compartido."
     )
     production, read_error = load_production()
@@ -3615,8 +3744,7 @@ def render_produccion(empleado):
     selected_date = st.date_input("Día de producción", value=date.today(), key="production_date")
     current_day = production[production["fecha"] == selected_date] if not production.empty else production
     existing_values = (
-        current_day.set_index("producto_preparado")["cantidad"].to_dict()
-        if not current_day.empty else {}
+        current_day.iloc[-1].to_dict() if not current_day.empty else {}
     )
     quantities = {}
     with st.form("form_produccion_diaria"):
@@ -3625,13 +3753,17 @@ def render_produccion(empleado):
             product = item["producto"]
             columns = st.columns([3, 1, 1])
             columns[0].write(product)
-            default_quantity = int(existing_values.get(product, 0))
+            stored_quantity = existing_values.get(production_column_for_item(item), 0)
+            default_quantity = (
+                0.0 if pd.isna(stored_quantity) or stored_quantity == ""
+                else float(stored_quantity)
+            )
             quantities[product] = columns[1].number_input(
                 f"Cantidad de {product}",
-                min_value=0,
+                min_value=0.0,
                 value=default_quantity,
-                step=1,
-                format="%d",
+                step=0.1,
+                format="%.2f",
                 key=f"production_quantity_{selected_date}_{index}",
                 label_visibility="collapsed",
             )
@@ -3647,11 +3779,20 @@ def render_produccion(empleado):
     st.subheader("Historial de producción")
     production, read_error = load_production()
     if not production.empty:
-        display = production.sort_values(
-            ["fecha", "producto_preparado"],
-            ascending=[False, True],
+        display = production.sort_values("fecha", ascending=False)
+        column_config = {
+            production_column_for_item(item): st.column_config.NumberColumn(
+                production_column_for_item(item),
+                format="%.2f",
+            )
+            for item in PRODUCTION_ITEMS
+        }
+        st.dataframe(
+            display,
+            width="stretch",
+            hide_index=True,
+            column_config=column_config,
         )
-        st.dataframe(display, width="stretch", hide_index=True)
     else:
         st.info("No hay producción registrada.")
 
