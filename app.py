@@ -1251,13 +1251,23 @@ def cash_cut_purchase_details(row):
     )
     return summarize_cash_purchases_by_supplier(purchases)
 
+def cash_cut_paid_expense(row):
+    value = row.get("compras_caja_registradora")
+    if value is None or pd.isna(value) or value == "":
+        value = row.get("gastos_caja", 0)
+    return 0 if pd.isna(value) or value == "" else float(value)
+
 def cash_cut_daily_report_lines(row):
     snapshot = row.get("resumen_registros_dia")
     if snapshot is not None and not pd.isna(snapshot) and str(snapshot).strip():
         report = json.loads(str(snapshot))
         if not isinstance(report, list) or not all(isinstance(line, str) for line in report):
             raise ValueError("El resumen diario guardado en el corte no es válido.")
-        return report
+        legacy_merma_line = "Mermas: Sin registros; confirmar si no hubo merma."
+        return [
+            "Mermas: Sin registros" if line == legacy_merma_line else line
+            for line in report
+        ]
 
     report_date = pd.to_datetime(row.get("fecha_corte"), errors="coerce")
     if pd.isna(report_date):
@@ -1401,7 +1411,7 @@ def cash_cut_daily_report_lines(row):
         & (waste["tipo"].astype(str).str.strip().str.casefold() == "merma")
     ]
     if waste_day.empty:
-        lines.append("Mermas: Sin registros; confirmar si no hubo merma.")
+        lines.append("Mermas: Sin registros")
     else:
         lines.append("Mermas: Sí")
         for _, record in waste_day.iterrows():
@@ -1445,7 +1455,7 @@ def format_cash_cut_telegram_message(row, purchase_details=None):
         f"  Efectivo: {money_integer(venta_efectivo)}",
         f"  Terminal: {money_integer(venta_terminal)}",
         f"  Transferencias: {money_integer(venta_transferencia)}",
-        f"Compras pagadas de caja: {money_integer(amount('compras_caja_registradora', amount('gastos_caja')))}",
+        f"Compras pagadas de caja: {money_integer(cash_cut_paid_expense(row))}",
         "Detalle de gastos por proveedor:",
     ]
     if purchase_details:
@@ -1633,6 +1643,9 @@ def send_cash_cut_to_telegram(row):
             return True, f"Resumen enviado a Telegram, pero no se pudieron adjuntar fotos: {photos_error}"
         return False, f"{result} Error adicional al leer las fotos: {photos_error}"
     if not photos:
+        if cash_cut_paid_expense(row) > 0:
+            message += "\n⚠️ No se subió evidencia fotográfica de las compras."
+            text_chunks = split_telegram_message(message)
         return send_text_summary()
 
     if len(message) > 1024:
