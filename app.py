@@ -1002,8 +1002,8 @@ def upload_purchase_evidence(photo, purchase_date):
         return True, f"Imagen guardada en Drive como {file_name}."
     except (RequestException, GoogleAuthError) as error:
         return False, (
-            "No se pudo subir la imagen. Verifica que la carpeta de evidencias exista "
-            "y esté compartida con la cuenta de servicio como Editor. "
+            "No se pudo subir la imagen. Verifica que la carpeta exista y compártela con "
+            "pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com como Editor. "
             f"Detalle: {error}"
         )
     except ValueError as error:
@@ -1799,6 +1799,10 @@ def save_attendance_record(fecha_value, colaborador, tipo_marcacion, hora_marcac
         dataframe["registro_id"].astype(str) == record_id
     ] if not dataframe.empty else pd.DataFrame()
     previous_record = existing.iloc[-1].to_dict() if not existing.empty else {}
+    previous_record = {
+        key: "" if pd.isna(value) else value
+        for key, value in previous_record.items()
+    }
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     record = {
         "registro_id": record_id,
