@@ -185,16 +185,22 @@ DEFAULT_KYTE_RECIPES = [
     {"producto_final": "Flauta de cochinita", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
     {"producto_final": "Flauta de tinga", "insumo_preparado": "Tinga", "cantidad_por_unidad": 55, "unidad_consumo": "g"},
     {"producto_final": "Flauta de tinga", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
-    {"producto_final": "Flauta de queso", "insumo_preparado": "Queso", "cantidad_por_unidad": 45, "unidad_consumo": "g"},
+    {"producto_final": "Flauta de queso", "insumo_preparado": "Queso Durangueño", "cantidad_por_unidad": 45, "unidad_consumo": "g"},
     {"producto_final": "Flauta de queso", "insumo_preparado": "Salsa verde para flauta", "cantidad_por_unidad": 70, "unidad_consumo": "ml"},
     {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Totopos", "cantidad_por_unidad": 120, "unidad_consumo": "g"},
     {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 80, "unidad_consumo": "g"},
     {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Salsa suiza", "cantidad_por_unidad": 240, "unidad_consumo": "ml"},
-    {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Queso", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Chilaquiles suizos", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
     {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Totopos", "cantidad_por_unidad": 90, "unidad_consumo": "g"},
     {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 90, "unidad_consumo": "g"},
     {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Salsa suiza", "cantidad_por_unidad": 200, "unidad_consumo": "ml"},
-    {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Queso", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Enchiladas suizas", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 120, "unidad_consumo": "g"},
+    {"producto_final": "Enchiladas suizas", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Quesabirrias", "insumo_preparado": "Birria", "cantidad_por_unidad": 40, "unidad_consumo": "g"},
+    {"producto_final": "Quesabirrias", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Enfrijoladas", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 120, "unidad_consumo": "g"},
+    {"producto_final": "Enfrijoladas", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
 ]
 
 SABORES_FLAUTA = ["Pollo", "Papa con chorizo", "Tinga", "Cochinita pibil", "Queso"]
@@ -966,11 +972,12 @@ def load_kyte_csv_from_drive():
                 break
 
         csv_files = [item for item in files if str(item.get("name", "")).lower().endswith(".csv")]
-        if len(csv_files) != 1:
-            raise RuntimeError(
-                f"Se esperaba un solo CSV en la carpeta de Kyte y se encontraron {len(csv_files)}."
-            )
-        source_file = csv_files[0]
+        if not csv_files:
+            raise RuntimeError("No se encontraron archivos CSV en la carpeta de Kyte.")
+        source_file = max(
+            csv_files,
+            key=lambda item: (str(item.get("modifiedTime", "")), str(item.get("name", ""))),
+        )
         download = session.get(
             f"{api_url}/{source_file['id']}",
             params={"alt": "media"},
@@ -2997,6 +3004,51 @@ def load_kyte_recipes():
         if column not in dataframe.columns:
             dataframe[column] = ""
     dataframe = dataframe[columns]
+    dataframe["producto_final"] = dataframe["producto_final"].fillna("").astype(str).str.strip()
+    dataframe["insumo_preparado"] = dataframe["insumo_preparado"].fillna("").astype(str).str.strip()
+    dataframe["unidad_consumo"] = dataframe["unidad_consumo"].fillna("").astype(str).str.strip()
+
+    cheese_products = {
+        "flauta de queso": "Queso Durangueño",
+        "chilaquiles suizos": "Queso manchego",
+        "torta de chilaquiles": "Queso manchego",
+        "enchiladas suizas": "Queso manchego",
+        "quesabirrias": "Queso manchego",
+        "enfrijoladas": "Queso manchego",
+    }
+    new_recipe_products = {"enchiladas suizas", "quesabirrias", "enfrijoladas"}
+    for index, row in dataframe.iterrows():
+        product_key = normalize_kyte_text(row["producto_final"])
+        ingredient_key = normalize_kyte_text(row["insumo_preparado"])
+        if ingredient_key == "queso" and product_key in cheese_products:
+            dataframe.at[index, "insumo_preparado"] = cheese_products[product_key]
+        elif product_key in new_recipe_products and ingredient_key == "pollo":
+            dataframe.at[index, "insumo_preparado"] = "Pollo preparado"
+
+    supplemental_recipes = [
+        recipe for recipe in DEFAULT_KYTE_RECIPES
+        if normalize_kyte_text(recipe["producto_final"]) in new_recipe_products
+    ]
+    for recipe in supplemental_recipes:
+        product_key = normalize_kyte_text(recipe["producto_final"])
+        ingredient_key = normalize_kyte_text(recipe["insumo_preparado"])
+        matching = dataframe.index[
+            dataframe["producto_final"].apply(normalize_kyte_text).eq(product_key)
+            & dataframe["insumo_preparado"].apply(normalize_kyte_text).eq(ingredient_key)
+        ].tolist()
+        if matching:
+            keep_index = matching[0]
+            dataframe.loc[keep_index, ["cantidad_por_unidad", "unidad_consumo"]] = [
+                recipe["cantidad_por_unidad"],
+                recipe["unidad_consumo"],
+            ]
+            if len(matching) > 1:
+                dataframe = dataframe.drop(index=matching[1:])
+        else:
+            dataframe = pd.concat(
+                [dataframe, pd.DataFrame([recipe], columns=columns)],
+                ignore_index=True,
+            )
     dataframe["cantidad_por_unidad"] = pd.to_numeric(
         dataframe["cantidad_por_unidad"],
         errors="coerce",
@@ -4903,8 +4955,9 @@ def calculate_prepared_demand(component_sales, recipes):
 def render_kyte_recipe_editor():
     with st.expander("Revisar o editar catálogo de gramajes"):
         st.caption(
-            "Se precargaron únicamente gramajes visibles en la imagen compartida. "
-            "Completa los productos sin receta; no se estiman gramajes faltantes."
+            "El catálogo separa el queso Durangueño de las flautas del queso manchego de los "
+            "demás platillos e incluye las recetas indicadas para enchiladas suizas, quesabirrias "
+            "y enfrijoladas. Guarda el catálogo para sincronizar estos cambios con Google Sheets."
         )
         if "kyte_recipe_status" in st.session_state:
             status_type, status_message = st.session_state.pop("kyte_recipe_status")
@@ -4946,29 +4999,61 @@ def render_kyte_recipe_editor():
             st.rerun()
 
 def load_kyte_analysis_data(uploaded_file=None):
+    if uploaded_file is not None:
+        try:
+            sales, components, errors = parse_kyte_csv_bytes(uploaded_file.getvalue())
+            return sales, components, errors, uploaded_file.name, "", None, None
+        except (ValueError, pd.errors.ParserError) as error:
+            return pd.DataFrame(), pd.DataFrame(), [], "", "", str(error), None
+
+    local_files = sorted(DATA_DIR.glob("Sales_*.csv"))
+    drive_is_configured = (
+        get_streamlit_secret_section("gcp_service_account") is not None
+        or GSHEETS_CREDS_FILE.is_file()
+    )
+    drive_error = None
+    if drive_is_configured or not local_files:
+        try:
+            csv_bytes, filename, modified_time = load_kyte_csv_from_drive()
+            sales, components, errors = parse_kyte_csv_bytes(csv_bytes)
+            return sales, components, errors, filename, modified_time, None, None
+        except (RuntimeError, ValueError, pd.errors.ParserError) as error:
+            drive_error = error
+
+    if not local_files:
+        message = str(drive_error) if drive_error else (
+            "No se encontró un CSV local y Google Drive no está configurado."
+        )
+        return pd.DataFrame(), pd.DataFrame(), [], "", "", message, None
+    if len(local_files) > 1:
+        message = (
+            "Hay varios CSV Sales_*.csv en data. Carga uno manualmente o deja un solo "
+            "archivo local."
+        )
+        if drive_error:
+            message += f" Además, falló la carga automática desde Drive: {drive_error}"
+        return pd.DataFrame(), pd.DataFrame(), [], "", "", message, None
+
+    source_file = local_files[0]
     try:
-        if uploaded_file is not None:
-            csv_bytes = uploaded_file.getvalue()
-            filename = uploaded_file.name
-            modified_time = ""
-        else:
-            local_files = sorted(DATA_DIR.glob("Sales_*.csv"))
-            if len(local_files) > 1:
-                raise RuntimeError(
-                    "Hay varios CSV Sales_*.csv en data. Carga el archivo que quieres analizar "
-                    "o deja uno solo en esa carpeta."
-                )
-            if local_files:
-                source_file = local_files[0]
-                csv_bytes = source_file.read_bytes()
-                filename = source_file.name
-                modified_time = ""
-            else:
-                csv_bytes, filename, modified_time = load_kyte_csv_from_drive()
-        sales, components, errors = parse_kyte_csv_bytes(csv_bytes)
-        return sales, components, errors, filename, modified_time, None
-    except (RuntimeError, ValueError, pd.errors.ParserError) as error:
-        return pd.DataFrame(), pd.DataFrame(), [], "", "", str(error)
+        sales, components, errors = parse_kyte_csv_bytes(source_file.read_bytes())
+    except (ValueError, pd.errors.ParserError) as error:
+        message = f"No se pudo leer {source_file.name}: {error}"
+        if drive_error:
+            message += f" También falló la carga desde Drive: {drive_error}"
+        return pd.DataFrame(), pd.DataFrame(), [], "", "", message, None
+
+    if drive_error:
+        source_warning = (
+            "No se pudo cargar automáticamente desde Drive; se usa el respaldo local "
+            f"{source_file.name}. Error de Drive: {drive_error}"
+        )
+    else:
+        source_warning = (
+            "No hay credenciales de Google Drive configuradas; se usa el CSV local. "
+            "Conecta Drive para cargar automáticamente su exportación más reciente."
+        )
+    return sales, components, errors, source_file.name, "", None, source_warning
 
 def normalize_kyte_payment_method(value):
     normalized = normalize_kyte_text(value)
@@ -4985,17 +5070,32 @@ def normalize_kyte_payment_method(value):
     return "Otros"
 
 def render_sales_cost_timeline(dataframe, date_column, title):
-    chart_data = dataframe.melt(
-        id_vars=[date_column],
+    sorted_data = dataframe.sort_values(date_column).copy()
+    sorted_data["_fecha_label"] = pd.to_datetime(sorted_data[date_column]).dt.strftime("%d/%m")
+    chart_data = sorted_data.melt(
+        id_vars=[date_column, "_fecha_label"],
         value_vars=["Ventas", "Gastos"],
         var_name="Tipo",
         value_name="Monto",
     )
+    if len(sorted_data) <= 14:
+        x_encoding = alt.X(
+            "_fecha_label:N",
+            title=None,
+            sort=sorted_data["_fecha_label"].tolist(),
+            axis=alt.Axis(labelOverlap=False),
+        )
+    else:
+        x_encoding = alt.X(
+            f"{date_column}:T",
+            title=None,
+            axis=alt.Axis(format="%d %b", labelOverlap=False),
+        )
     chart = (
         alt.Chart(chart_data)
         .mark_line(point=True)
         .encode(
-            x=alt.X(f"{date_column}:T", title=None, axis=alt.Axis(format="%d %b")),
+            x=x_encoding,
             y=alt.Y("Monto:Q", title="Ventas | Gastos", axis=alt.Axis(format="$,.0f")),
             color=alt.Color("Tipo:N", title=None),
             tooltip=[
@@ -5008,16 +5108,47 @@ def render_sales_cost_timeline(dataframe, date_column, title):
     )
     st.altair_chart(chart, width="stretch")
 
+def render_purchase_pie_chart(dataframe, label_column, title):
+    if dataframe.empty:
+        st.info("No hay compras que graficar en este desglose.")
+        return
+    chart_data = dataframe.copy()
+    chart_data["proporcion"] = chart_data["precio_total"] / chart_data["precio_total"].sum()
+    chart = (
+        alt.Chart(chart_data)
+        .mark_arc(outerRadius=95)
+        .encode(
+            theta=alt.Theta("precio_total:Q", title="Gasto"),
+            color=alt.Color(f"{label_column}:N", title=None),
+            tooltip=[
+                alt.Tooltip(f"{label_column}:N", title="Desglose"),
+                alt.Tooltip("precio_total:Q", title="Gasto", format="$,.2f"),
+                alt.Tooltip("proporcion:Q", title="Participación", format=".1%"),
+            ],
+        )
+        .properties(title=title, height=280)
+    )
+    st.altair_chart(chart, width="stretch")
+
+def purchase_supplier_chart_label(row):
+    supplier = row.get("proveedor", "")
+    detail = row.get("proveedor_detalle", "")
+    supplier = "" if pd.isna(supplier) else str(supplier).strip()
+    detail = "" if pd.isna(detail) else str(detail).strip()
+    if normalize_kyte_text(supplier) == "otro" and detail:
+        return detail
+    return supplier or "Sin proveedor"
+
 def render_analytics():
     st.markdown('<div class="section-title">Analytics de Kyte</div>', unsafe_allow_html=True)
     uploaded_file = st.file_uploader(
-        "Cargar archivo CSV de ventas de Kyte",
+        "Usar otro CSV de ventas (opcional; reemplaza la carga automática)",
         type=["csv"],
-        help="Si cargas un archivo, se analiza en esta sesión; también puedes usar el CSV local o el de Drive.",
+        help="Normalmente se usa automáticamente el CSV más reciente de Drive. Este campo solo sirve para analizar otro archivo.",
         key="kyte_sales_upload",
     )
-    sales, components, errors, filename, modified_time, error = load_kyte_analysis_data(
-        uploaded_file
+    sales, components, errors, filename, modified_time, error, source_warning = (
+        load_kyte_analysis_data(uploaded_file)
     )
     if error:
         st.error(error)
@@ -5029,6 +5160,8 @@ def render_analytics():
         render_kyte_recipe_editor()
         return
 
+    if source_warning:
+        st.warning(source_warning)
     st.caption(
         f"Fuente: {filename}"
         + (f" · Actualizado en Drive: {modified_time}" if modified_time else "")
@@ -5157,6 +5290,28 @@ def render_analytics():
             id_vars=["fecha"], var_name="Tipo", value_name="Monto"
         )
         st.line_chart(expense_daily.set_index("fecha")["Monto"])
+
+    with st.expander("Ver totales exactos por día"):
+        daily_display = daily_totals.rename(columns={
+            "fecha": "Fecha",
+            "Ventas": "Ventas",
+            "Gastos": "Gastos",
+        }).copy()
+        daily_display["Fecha"] = daily_display["Fecha"].apply(
+            lambda value: value.strftime("%d/%m/%Y")
+        )
+        if not revenue_available:
+            daily_display = daily_display.drop(columns=["Ventas"])
+        st.dataframe(
+            daily_display,
+            width="stretch",
+            hide_index=True,
+            column_config={
+                column: st.column_config.NumberColumn(column, format="$%.2f")
+                for column in ["Ventas", "Gastos"]
+                if column in daily_display.columns
+            },
+        )
 
     selected_days = (end_date - start_date).days + 1
     if selected_days >= 7:
@@ -5312,6 +5467,53 @@ def render_analytics():
         st.altair_chart(payment_chart, width="stretch")
 
     if not period_purchases.empty:
+        st.subheader("Distribución de gastos de compras")
+        pie_data = period_purchases.copy()
+        pie_data["proveedor_grafica"] = pie_data.apply(
+            purchase_supplier_chart_label,
+            axis=1,
+        )
+        supplier_pie = (
+            pie_data.groupby("proveedor_grafica", as_index=False)["precio_total"]
+            .sum()
+            .sort_values("precio_total", ascending=False)
+        )
+        product_pie = (
+            pie_data.assign(producto_grafica=pie_data["producto"].fillna("").astype(str).str.strip())
+            .groupby("producto_grafica", as_index=False)["precio_total"]
+            .sum()
+            .sort_values("precio_total", ascending=False)
+        )
+        product_pie["producto_grafica"] = product_pie["producto_grafica"].replace(
+            "", "Sin producto"
+        )
+        if len(product_pie) > 10:
+            other_products = product_pie.iloc[10:]["precio_total"].sum()
+            product_pie = product_pie.head(10)
+            product_pie = pd.concat(
+                [
+                    product_pie,
+                    pd.DataFrame([{
+                        "producto_grafica": "Otros",
+                        "precio_total": other_products,
+                    }]),
+                ],
+                ignore_index=True,
+            )
+        category_pie = (
+            pie_data.assign(categoria_grafica=pie_data["categoria"].fillna("Sin categoría"))
+            .groupby("categoria_grafica", as_index=False)["precio_total"]
+            .sum()
+            .sort_values("precio_total", ascending=False)
+        )
+        pie_columns = st.columns(3)
+        with pie_columns[0]:
+            render_purchase_pie_chart(supplier_pie, "proveedor_grafica", "Gasto por proveedor")
+        with pie_columns[1]:
+            render_purchase_pie_chart(product_pie, "producto_grafica", "Gasto por producto")
+        with pie_columns[2]:
+            render_purchase_pie_chart(category_pie, "categoria_grafica", "Gasto por categoría")
+
         st.subheader("Gastos de compras por categoría")
         expense_categories = (
             period_purchases.groupby("categoria", as_index=False)["precio_total"]
@@ -5348,6 +5550,9 @@ def render_analytics():
             hide_index=True,
             column_config={"Gasto": st.column_config.NumberColumn(format="$%.2f")},
         )
+    else:
+        st.subheader("Distribución de gastos de compras")
+        st.info("No hay compras registradas en este periodo; por eso las gráficas circulares están vacías.")
 
     product_summary = (
         period_sales.groupby(["categoria", "producto_final"], as_index=False)["cantidad"]
@@ -5357,10 +5562,29 @@ def render_analytics():
     st.subheader("Productos vendidos")
     chart_columns = st.columns([3, 2])
     with chart_columns[0]:
-        st.bar_chart(
-            product_summary.set_index("producto_final")["cantidad"],
-            horizontal=True,
+        product_chart_data = (
+            product_summary.groupby("producto_final", as_index=False)["cantidad"]
+            .sum()
+            .sort_values("cantidad", ascending=False)
         )
+        product_chart = (
+            alt.Chart(product_chart_data)
+            .mark_bar()
+            .encode(
+                x=alt.X("cantidad:Q", title="Unidades"),
+                y=alt.Y(
+                    "producto_final:N",
+                    title=None,
+                    sort=alt.SortField(field="cantidad", order="descending"),
+                ),
+                tooltip=[
+                    alt.Tooltip("producto_final:N", title="Producto"),
+                    alt.Tooltip("cantidad:Q", title="Unidades"),
+                ],
+            )
+            .properties(height=max(240, len(product_chart_data) * 24))
+        )
+        st.altair_chart(product_chart, width="stretch")
     with chart_columns[1]:
         st.dataframe(product_summary, width="stretch", hide_index=True)
 
@@ -5473,7 +5697,9 @@ def render_produccion_sugerida():
         "La sugerencia diaria usa el promedio de consumo estimado de las dos últimas semanas. "
         "También compara el consumo de los últimos 7 días con la producción registrada."
     )
-    sales, components, errors, filename, modified_time, error = load_kyte_analysis_data()
+    sales, components, errors, filename, modified_time, error, source_warning = (
+        load_kyte_analysis_data()
+    )
     if error:
         st.error(error)
         st.caption(
@@ -5482,6 +5708,8 @@ def render_produccion_sugerida():
         )
         render_kyte_recipe_editor()
         return
+    if source_warning:
+        st.warning(source_warning)
     st.caption(
         f"Fuente: {filename}"
         + (f" · Actualizado en Drive: {modified_time}" if modified_time else "")

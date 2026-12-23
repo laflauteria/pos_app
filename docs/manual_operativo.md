@@ -37,15 +37,16 @@ El origen **Caja registradora** se descuenta automáticamente en el cálculo del
 
 ### Analytics
 
-Muestra el análisis del CSV exportado desde Kyte: tickets, productos vendidos, ventas por día, componentes incluidos en combos y consumo estimado de preparados según las recetas.
+**Para qué sirve:** analizar los datos de ventas exportados desde Kyte y compararlos con recetas y producción registrada. No es un reporte de ventas del POS de esta aplicación.
 
-- Carga un CSV con **Cargar archivo CSV de ventas de Kyte**; se usa durante esa sesión y no se guarda. Sin carga manual, Analytics usa el único `Sales_*.csv` local en `data/` o, si no hay ninguno, el CSV de la [carpeta de exportaciones de Kyte](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link). Debe incluir fecha, `Items Description` y, para calcular ventas en pesos, `Total`.
-- La app consulta la carpeta cada cinco minutos; después de exportar un CSV nuevo, puede tardar ese tiempo en reflejar los datos.
-- Los datos de ventas vienen de Kyte, no de la pestaña **Ventas / POS**.
-- Los gastos combinan el respaldo local con la hoja de compras configurada; los registros con el mismo `compra_id` se cuentan una sola vez. Si Sheets no está disponible, Analytics advierte y continúa con los datos locales.
-- Los combos se desglosan como dos flautas y una bebida. Por ejemplo, `1xCombo (BKP) - Cochinita - Tinga.` cuenta una de cochinita, una de tinga y un agua.
-- Elige **Últimos 7 días**, **Últimos 30 días** o **Fechas específicas**. La vista incluye ventas y gastos de Compras por día y, si el periodo cubre una semana o más, también por semana (inicio lunes); incluye ventas por método de pago, gastos por categoría y producto, ventas por producto y consumo estimado de preparados.
-- El editor de recetas permite completar gramajes y unidades. El cálculo depende de que esas recetas sean correctas; los productos sin receta o con unidades incompatibles se advierten y no reciben una estimación inventada.
+- Analytics carga automáticamente desde la [carpeta de exportaciones de Kyte](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link) y elige el CSV modificado más recientemente. La carga se actualiza cada cinco minutos. Si Drive no está disponible, usa el único `Sales_*.csv` local en `data/`; también puedes seleccionar **Usar otro CSV de ventas** para reemplazar la carga automática durante esa sesión.
+- El CSV debe incluir fecha, `Items Description` y, para calcular ventas en pesos, `Total`. Comparte la carpeta con la cuenta de servicio de la app como Lector.
+- Elige **Últimos 7 días**, **Últimos 30 días** o **Fechas específicas**. Se muestran ventas y gastos de Compras por día y, si el periodo cubre una semana o más, también por semana (inicio lunes). Incluye ventas por método de pago, gráficas circulares de gastos por proveedor/producto/categoría, ventas por producto ordenadas por cantidad, componentes de combos, consumo estimado de preparados y comparación contra producción registrada.
+- Los gastos de Compras se toman del respaldo local y, si Google Sheets está configurado, de la hoja de compras. Los registros con el mismo `compra_id` se cuentan una sola vez; si Sheets no está disponible, Analytics advierte y continúa con los datos locales.
+- Los combos se desglosan como dos flautas y una bebida. En una descripción como `1xCombo (BKP) - Cochinita - Tinga.`, se cuentan una flauta de cochinita, una de tinga y un agua.
+- Los productos o descripciones que no se puedan interpretar aparecen para revisión. Los productos sin receta o con unidades incompatibles se advierten y no reciben una estimación inventada.
+- En **Revisar o editar catálogo de gramajes**, completa o corrige la relación entre el producto vendido, el preparado utilizado, cantidad por unidad y unidad de consumo. Verifica los datos antes de guardar: los resultados de consumo y sugerencias dependen directamente de estas recetas.
+- El catálogo separa el queso Durangueño de las flautas de queso del manchego usado en chilaquiles, tortas de chilaquiles y enchiladas suizas. También incluye enchiladas suizas y enfrijoladas con 120 g de pollo y 35 g de manchego por porción, y quesabirrias con 40 g de birria y 35 g de manchego.
 - Las recetas se guardan en `Catalogo_Gramajes` del Google Sheet de Producción, con respaldo local en `data/catalogo_gramajes_kyte.csv`.
 
 ### Producción sugerida
