@@ -165,6 +165,7 @@ WASTE_UNITS = ["kg", "g", "litros", "ml", "piezas", "bolsas", "unidades"]
 PRODUCTION_ITEMS = [
     {"producto": "Birria", "unidad": "kg"},
     {"producto": "Pollo preparado", "unidad": "kg"},
+    {"producto": "Totopos", "unidad": "kg"},
     {"producto": "Tinga", "unidad": "kg"},
     {"producto": "Papa con chorizo", "unidad": "kg"},
     {"producto": "Cochinita pibil", "unidad": "kg"},
