@@ -9,6 +9,7 @@ import hmac
 import math
 import os
 from decimal import Decimal, ROUND_HALF_UP
+import altair as alt
 import pandas as pd
 import re
 import unicodedata
@@ -2107,6 +2108,75 @@ def build_owner_finance_daily(settings, withdrawals):
             "Banco al final": bank_balance,
         })
     return pd.DataFrame(rows)
+
+def build_owner_finance_chart(daily):
+    chart_data = daily.sort_values("Fecha").copy()
+    chart_data["Fecha"] = pd.to_datetime(chart_data["Fecha"])
+    chart_data["Total en resguardo"] = (
+        chart_data["Caja fuerte al final"] + chart_data["Banco al final"]
+    )
+    chart_data.rename(
+        columns={"Total en resguardo": "Total (banco + caja fuerte)"},
+        inplace=True,
+    )
+    date_axis = alt.X(
+        "Fecha:T",
+        title="Fecha",
+        axis=alt.Axis(format="%d/%m", labelAngle=-35),
+    )
+    expenses = alt.Chart(chart_data).mark_bar(color="#E9963D", opacity=0.8).encode(
+        x=date_axis,
+        y=alt.Y(
+            "Compras surtido:Q",
+            title="Gasto de surtido ($)",
+            axis=alt.Axis(orient="right", format="$,.0f"),
+        ),
+        tooltip=[
+            alt.Tooltip("Fecha:T", title="Fecha", format="%d/%m/%Y"),
+            alt.Tooltip("Compras surtido:Q", title="Gasto de surtido", format="$,.2f"),
+        ],
+    )
+    balances_data = chart_data.melt(
+        id_vars=["Fecha"],
+        value_vars=[
+            "Caja fuerte al final",
+            "Banco al final",
+            "Total (banco + caja fuerte)",
+        ],
+        var_name="Cuenta",
+        value_name="Saldo",
+    )
+    balances = alt.Chart(balances_data).mark_line(point=True).encode(
+        x=date_axis,
+        y=alt.Y(
+            "Saldo:Q",
+            title="Saldos ($)",
+            axis=alt.Axis(format="$,.0f"),
+        ),
+        color=alt.Color(
+            "Cuenta:N",
+            title="Saldo al cierre",
+            scale=alt.Scale(
+                domain=[
+                    "Caja fuerte al final",
+                    "Banco al final",
+                    "Total (banco + caja fuerte)",
+                ],
+                range=["#315C8A", "#36A38A", "#7B4F9D"],
+            ),
+        ),
+        tooltip=[
+            alt.Tooltip("Fecha:T", title="Fecha", format="%d/%m/%Y"),
+            alt.Tooltip("Cuenta:N", title="Saldo"),
+            alt.Tooltip("Saldo:Q", title="Monto", format="$,.2f"),
+        ],
+    )
+    return (
+        alt.layer(expenses, balances)
+        .resolve_scale(y="independent")
+        .properties(height=360)
+        .interactive()
+    )
 
 def add_cash_cut(row):
     df = load_cash_cuts()
@@ -6848,6 +6918,65 @@ def render_owner_finances():
         "del último corte registrado por fecha. Es un saldo estimado; no incluye retiros "
         "ni otros cargos bancarios que no se registren aquí."
     )
+
+    st.subheader("Gastos de surtido y evolución de saldos")
+    chart_period = st.selectbox(
+        "Periodo del gráfico",
+        ["Día", "Última semana", "Últimas 4 semanas", "Periodo específico"],
+        key="owner_finance_chart_period",
+    )
+    today = today_cdmx()
+    if chart_period == "Día":
+        selected_day = st.date_input(
+            "Día a consultar",
+            value=today,
+            min_value=settings["fecha_inicio"],
+            max_value=today,
+            key="owner_finance_chart_day",
+        )
+        period_start = selected_day
+        period_end = selected_day
+    elif chart_period == "Última semana":
+        period_start = max(settings["fecha_inicio"], today - timedelta(days=6))
+        period_end = today
+    elif chart_period == "Últimas 4 semanas":
+        period_start = max(settings["fecha_inicio"], today - timedelta(days=27))
+        period_end = today
+    else:
+        range_cols = st.columns(2)
+        with range_cols[0]:
+            period_start = st.date_input(
+                "Desde",
+                value=settings["fecha_inicio"],
+                min_value=settings["fecha_inicio"],
+                max_value=today,
+                key="owner_finance_chart_start",
+            )
+        with range_cols[1]:
+            period_end = st.date_input(
+                "Hasta",
+                value=today,
+                min_value=settings["fecha_inicio"],
+                max_value=today,
+                key="owner_finance_chart_end",
+            )
+
+    chart_daily = daily[
+        daily["Fecha"].ge(period_start) & daily["Fecha"].le(period_end)
+    ]
+    if period_start > period_end:
+        st.warning("La fecha inicial del periodo debe ser anterior o igual a la fecha final.")
+    elif chart_daily.empty:
+        st.info("No hay datos financieros para el periodo seleccionado.")
+    else:
+        st.caption(
+            f"Del {period_start.strftime('%d/%m/%Y')} al {period_end.strftime('%d/%m/%Y')}. "
+            "Las barras son compras Surtido; las líneas muestran caja fuerte, banco y su suma."
+        )
+        st.altair_chart(
+            build_owner_finance_chart(chart_daily),
+            width="stretch",
+        )
 
     st.subheader("Resumen diario de caja fuerte y banco")
     st.dataframe(
