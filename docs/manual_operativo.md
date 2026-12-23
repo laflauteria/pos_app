@@ -20,10 +20,14 @@ Permite armar pedidos con productos activos del catálogo, seleccionar modificad
 
 Tiene cuatro pestañas internas:
 
-1. **Registrar compra:** captura fecha, proveedor y origen del pago. Un ticket puede contener varios productos; se agrega una fila por producto y todas comparten un identificador de ticket. Cantidad y costo total se capturan en enteros. Si el proveedor es **Otro**, se escribe su nombre solo para ese registro.
-2. **Evidencias:** selecciona la fecha de compra, toma la foto del ticket con la cámara del dispositivo, revisa la vista previa y súbela a la [carpeta de Drive de evidencias](https://drive.google.com/drive/folders/1EtLLyt804IIhgxMkUTweYc5b04AQAjuG). Cada imagen usa el nombre `AAAAMMDD_imagenN` y conserva su extensión; el número continúa después de las imágenes ya guardadas para esa fecha. La carpeta debe estar dentro de una **Unidad compartida** y la cuenta `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` debe ser miembro con rol **Colaborador/Contributor**. Una carpeta en **Mi unidad** no sirve como destino para una cuenta de servicio porque no tiene cuota propia de almacenamiento.
+1. **Registrar compra:** captura fecha, turno, proveedor y origen del pago. Un ticket puede contener varios productos; se agrega una fila por producto y todas comparten un identificador de ticket. Cantidad y costo total se capturan en enteros. Si el proveedor es **Otro**, se escribe su nombre solo para ese registro.
+2. **Evidencias:** selecciona la fecha y turno de la compra, toma la foto del ticket con la cámara del dispositivo, revisa la vista previa y súbela a la [carpeta de Drive de evidencias](https://drive.google.com/drive/folders/1EtLLyt804IIhgxMkUTweYc5b04AQAjuG). Los nombres son `AAAAMMDD_primerturno_imagenN` o `AAAAMMDD_segundoturno_imagenN`; las imágenes antiguas con nombre `AAAAMMDD_imagenN` se consideran del primer turno. La carpeta debe estar dentro de una **Unidad compartida** y la cuenta `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` debe ser miembro de la unidad con rol **Colaborador/Contributor**. Una carpeta en **Mi unidad** no sirve como destino para una cuenta de servicio porque no tiene cuota propia de almacenamiento.
 3. **Compras registradas:** permite filtrar por fechas y proveedor, ver totales por proveedor, descargar CSV y editar o eliminar filas. Pulsa **Guardar cambios** para aplicar las modificaciones y sincronizarlas cuando sea posible.
 4. **Diccionario de productos:** administra los nombres estándar, unidades habituales y proveedores sugeridos. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
+
+Si la pestaña **Evidencias** o Telegram muestran un error 403, verifica que el enlace abra una carpeta ubicada realmente dentro de **Unidades compartidas** (no un acceso directo a una carpeta de Mi unidad), que la cuenta de servicio aparezca en **Administrar miembros** de esa unidad como **Colaborador/Contributor**, y que **Google Drive API** esté habilitada en el proyecto de Google Cloud asociado a `gcp_service_account.project_id` en Streamlit Secrets. Después de corregir permisos, vuelve a intentar la subida desde la pestaña Evidencias.
+
+Al añadir la columna `turno` a la hoja de compras, la aplicación asignará **Mañana/Tarde** a las compras antiguas que no tengan turno. No hace falta insertar ni rellenar esa columna manualmente; conserva la hoja y sus registros como están.
 
 El origen **Caja registradora** se descuenta automáticamente en el cálculo del corte de caja; **Surtido** no. La compra se conserva localmente en `data/compras_proveedores.csv` y se envía a la hoja de compras configurada. La hoja no se usa como fuente para reconstruir el historial: los cambios hechos directamente en Sheets no se importan a la aplicación. Para editar o eliminar, usa **Compras registradas**.
 
@@ -75,13 +79,13 @@ Los registros se guardan solo en `data/mermas_sobrantes.csv`.
 
 ### Corte de caja
 
-Calcula el efectivo esperado y compara el resultado con el efectivo contado. Antes de cerrar, registra todas las compras del día o confirma que no hubo compras. La aplicación suma automáticamente las compras pagadas con **Caja registradora**.
+Calcula el efectivo esperado y compara el resultado con el efectivo contado. Selecciona **Mañana/Tarde** o **Noche**; ambos turnos están disponibles todos los días. Antes de cerrar, registra las compras de ese turno o confirma que no hubo compras. La aplicación suma automáticamente solo las compras de ese turno pagadas con **Caja registradora**.
 
 **Efectivo esperado = dinero inicial + venta total - venta con terminal - transferencias - compras de caja registradora.**
 
-Captura montos enteros. El sistema muestra si hay faltante, sobrante o si la caja cuadra, y no permite más de un corte por fecha. Los cortes se guardan en `data/cortes_caja.csv` y en `Cortes_Caja` del [Google Sheet de cortes](https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing). Si un corte queda pendiente, usa **Reintentar sincronización**. Para eliminarlo del historial y de la hoja, selecciónalo y confirma.
+Captura montos enteros. El sistema muestra si hay faltante, sobrante o si la caja cuadra, y permite un corte por turno y fecha. Los cortes se guardan en `data/cortes_caja.csv` y en `Cortes_Caja` del [Google Sheet de cortes](https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing): una fila por fecha, con el primer grupo de columnas para **Mañana/Tarde** y el segundo para **Noche**. Al conectar la nueva estructura, los cortes existentes pasan al grupo **Mañana/Tarde** y se agregan las columnas de **Noche** sin borrar los valores existentes; no reestructures la hoja manualmente. Si un corte queda pendiente, usa **Reintentar sincronización**. Para eliminar un corte, selecciónalo y confirma; el otro turno de esa fecha se conserva.
 
-Al guardar un corte, la aplicación también puede enviar a Telegram el resumen de ventas, pagos, compras descontadas, efectivo esperado y contado, diferencia y nota; adjunta las fotos de evidencias de compra de esa fecha si las hay. Para activarlo, agrega esto en **App settings → Secrets** de Streamlit Cloud, usando el token privado de BotFather y el chat ID del grupo:
+Al guardar un corte, la aplicación también puede enviar a Telegram el resumen de ventas, pagos, compras descontadas, efectivo esperado y contado, diferencia, turno y nota; adjunta las fotos de evidencias de ese turno y fecha si las hay. Cuando hay fotos, el resumen va como pie de foto del álbum (no se manda un enlace a la carpeta); si no se pueden leer las evidencias, se manda el resumen de texto y se informa el motivo. Para activarlo, agrega esto en **App settings → Secrets** de Streamlit Cloud, usando el token privado de BotFather y el chat ID del grupo:
 
 ```toml
 [telegram]
@@ -89,7 +93,7 @@ bot_token = "TOKEN_PRIVADO_DEL_BOT"
 chat_id = "-5373882755"
 ```
 
-No compartas ni subas el token a Git. El historial muestra el estado de Telegram; los cortes **Pendientes** ofrecen un botón para reintentar el envío. Si se envió el resumen pero falló alguna foto, se informa como envío parcial para no duplicar el resumen al reintentar.
+No compartas ni subas el token a Git. El historial muestra el estado de Telegram; los cortes **Pendientes** ofrecen un botón para reintentar el envío y los **Parciales** permiten reintentar solo las fotos, sin volver a publicar el resumen.
 
 ### Gestión de pedidos
 
