@@ -5,6 +5,10 @@ from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import json
+import hmac
+import math
+import os
+from decimal import Decimal, ROUND_HALF_UP
 import pandas as pd
 import re
 import unicodedata
@@ -47,6 +51,8 @@ PRODUCT_VARIANTS_FILE = DATA_DIR / "config_variantes.csv"
 PURCHASES_FILE = DATA_DIR / "compras_proveedores.csv"
 PURCHASE_CATALOG_FILE = DATA_DIR / "catalogo_insumos_compras.csv"
 PURCHASE_SUPPLIERS_FILE = DATA_DIR / "catalogo_proveedores_compras.csv"
+OWNER_FINANCE_FILE = DATA_DIR / "finanzas_propietario.csv"
+OWNER_CASH_WITHDRAWALS_FILE = DATA_DIR / "retiros_caja_fuerte.csv"
 GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
 GSHEETS_CONFIG_FILE = DATA_DIR / "config_google_sheets.json"
 CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing"
@@ -1943,6 +1949,165 @@ def load_cash_cuts():
     )
     return df
 
+def load_owner_finance_settings():
+    if not OWNER_FINANCE_FILE.exists():
+        return {
+            "fecha_inicio": today_cdmx(),
+            "saldo_inicial_banco": 0.0,
+            "saldo_inicial_caja_fuerte": 0.0,
+        }
+
+    settings = pd.read_csv(OWNER_FINANCE_FILE)
+    if settings.empty:
+        raise ValueError("El archivo de saldos iniciales de finanzas está vacío.")
+    row = settings.iloc[0]
+    start_date = pd.to_datetime(row.get("fecha_inicio"), errors="coerce")
+    if pd.isna(start_date):
+        raise ValueError("La fecha inicial guardada para finanzas no es válida.")
+    if start_date.date() > today_cdmx():
+        raise ValueError("La fecha inicial guardada para finanzas está en el futuro.")
+    result = {
+        "fecha_inicio": start_date.date(),
+        "saldo_inicial_banco": float(row.get("saldo_inicial_banco", 0)),
+        "saldo_inicial_caja_fuerte": float(row.get("saldo_inicial_caja_fuerte", 0)),
+    }
+    if any(
+        not math.isfinite(value) or value < 0
+        for key, value in result.items()
+        if key != "fecha_inicio"
+    ):
+        raise ValueError("Los saldos iniciales guardados deben ser números no negativos.")
+    return result
+
+def save_owner_finance_settings(fecha_inicio, saldo_inicial_banco, saldo_inicial_caja_fuerte):
+    if fecha_inicio > today_cdmx():
+        raise ValueError("La fecha inicial no puede estar en el futuro.")
+    balances = [float(saldo_inicial_banco), float(saldo_inicial_caja_fuerte)]
+    if any(not math.isfinite(value) or value < 0 for value in balances):
+        raise ValueError("Los saldos iniciales deben ser números no negativos.")
+    pd.DataFrame([{
+        "fecha_inicio": fecha_inicio.isoformat(),
+        "saldo_inicial_banco": balances[0],
+        "saldo_inicial_caja_fuerte": balances[1],
+    }]).to_csv(OWNER_FINANCE_FILE, index=False, encoding="utf-8-sig")
+
+def load_owner_cash_withdrawals():
+    columns = ["fecha", "monto"]
+    if not OWNER_CASH_WITHDRAWALS_FILE.exists():
+        return pd.DataFrame(columns=columns)
+    withdrawals = pd.read_csv(OWNER_CASH_WITHDRAWALS_FILE)
+    for column in columns:
+        if column not in withdrawals.columns:
+            withdrawals[column] = ""
+    withdrawals = withdrawals[columns].copy()
+    withdrawals["fecha"] = pd.to_datetime(withdrawals["fecha"], errors="coerce").dt.date
+    withdrawals["monto"] = pd.to_numeric(withdrawals["monto"], errors="coerce")
+    if withdrawals["fecha"].isna().any() or withdrawals["monto"].isna().any():
+        raise ValueError("Hay retiros de caja fuerte con fecha o monto no válidos.")
+    if (withdrawals["monto"] < 0).any() or withdrawals["fecha"].duplicated().any():
+        raise ValueError("Los retiros deben ser no negativos y solo puede haber uno por fecha.")
+    return withdrawals
+
+def save_owner_cash_withdrawal(fecha, monto):
+    monto = float(monto)
+    if fecha > today_cdmx():
+        raise ValueError("La fecha del retiro no puede estar en el futuro.")
+    if not math.isfinite(monto) or monto < 0:
+        raise ValueError("El retiro debe ser un monto no negativo.")
+    withdrawals = load_owner_cash_withdrawals()
+    withdrawals = withdrawals[withdrawals["fecha"] != fecha]
+    withdrawals = pd.concat([
+        withdrawals,
+        pd.DataFrame([{"fecha": fecha, "monto": monto}]),
+    ], ignore_index=True)
+    withdrawals["fecha"] = withdrawals["fecha"].apply(
+        lambda value: value.isoformat() if isinstance(value, date) else str(value)
+    )
+    withdrawals.to_csv(OWNER_CASH_WITHDRAWALS_FILE, index=False, encoding="utf-8-sig")
+
+def build_owner_finance_daily(settings, withdrawals):
+    start_date = settings["fecha_inicio"]
+    end_date = today_cdmx()
+    dates = pd.date_range(start_date, end_date, freq="D")
+    if len(dates) == 0:
+        return pd.DataFrame()
+
+    purchases = load_purchases()
+    if not purchases.empty:
+        purchase_dates = pd.to_datetime(purchases["fecha_compra"], errors="coerce").dt.date
+        surtido = purchases[
+            purchases["forma_pago"].astype(str).str.strip().str.casefold() == "surtido"
+        ].copy()
+        surtido["_fecha"] = purchase_dates.loc[surtido.index]
+        surtido = surtido[
+            surtido["_fecha"].ge(start_date) & surtido["_fecha"].le(end_date)
+        ]
+        purchases_by_day = pd.to_numeric(surtido["precio_total"], errors="coerce").fillna(0).groupby(
+            surtido["_fecha"]
+        ).sum().to_dict()
+    else:
+        purchases_by_day = {}
+
+    cuts = load_cash_cuts()
+    bank_deposits = {}
+    if not cuts.empty:
+        cuts = cuts.copy()
+        cuts["_fecha"] = pd.to_datetime(cuts["fecha_corte"], errors="coerce").dt.date
+        cuts["_fecha_hora"] = pd.to_datetime(cuts["fecha_hora"], errors="coerce")
+        cuts["_orden_turno"] = cuts["turno"].apply(
+            lambda shift: 1 if normalize_shift(shift) == SECOND_SHIFT else 0
+        )
+        cuts = cuts[
+            cuts["_fecha"].notna()
+            & cuts["_fecha"].ge(start_date)
+            & cuts["_fecha"].le(end_date)
+        ].sort_values(["_fecha", "_fecha_hora", "_orden_turno"], na_position="last")
+        latest_cuts = cuts.drop_duplicates("_fecha", keep="last")
+        for _, cut in latest_cuts.iterrows():
+            terminal = pd.to_numeric(
+                cut.get("venta_terminal", cut.get("venta_tarjeta", 0)),
+                errors="coerce",
+            )
+            transfer = pd.to_numeric(cut.get("venta_transferencia", 0), errors="coerce")
+            terminal = 0.0 if pd.isna(terminal) else float(terminal)
+            transfer = 0.0 if pd.isna(transfer) else float(transfer)
+            bank_deposits[cut["_fecha"]] = {
+                "monto": float(
+                    (Decimal(str(terminal)) * Decimal("0.955")).quantize(
+                        Decimal("0.01"),
+                        rounding=ROUND_HALF_UP,
+                    )
+                    + Decimal(str(transfer))
+                ),
+                "turno": normalize_shift(cut["turno"]),
+            }
+
+    withdrawal_by_day = dict(zip(withdrawals["fecha"], withdrawals["monto"]))
+    safe_balance = float(settings["saldo_inicial_caja_fuerte"])
+    bank_balance = float(settings["saldo_inicial_banco"])
+    rows = []
+    for timestamp in dates:
+        current_date = timestamp.date()
+        purchase_total = float(purchases_by_day.get(current_date, 0))
+        withdrawal = float(withdrawal_by_day.get(current_date, 0))
+        bank_deposit = bank_deposits.get(current_date, {"monto": 0.0, "turno": ""})
+        safe_opening = safe_balance
+        bank_opening = bank_balance
+        safe_balance = round(safe_balance - purchase_total + withdrawal, 2)
+        bank_balance = round(bank_balance + bank_deposit["monto"], 2)
+        rows.append({
+            "Fecha": current_date,
+            "Caja fuerte al inicio": safe_opening,
+            "Compras surtido": purchase_total,
+            "Retiro de caja al final del día": withdrawal,
+            "Caja fuerte al final": safe_balance,
+            "Banco al inicio": bank_opening,
+            "Depósito neto del último corte": bank_deposit["monto"],
+            "Turno del corte usado": bank_deposit["turno"],
+            "Banco al final": bank_balance,
+        })
+    return pd.DataFrame(rows)
+
 def add_cash_cut(row):
     df = load_cash_cuts()
     row = dict(row)
@@ -2864,6 +3029,7 @@ def save_requisition_rows(rows):
 # =========================
 
 DEFAULT_PROVEEDORES_COMPRAS = [
+    "Sueldos",
     "Torres",
     "3B",
     "Java",
@@ -2892,10 +3058,12 @@ UNIDADES_MEDIDA_COMPRAS = [
     "rollo",
     "garrafon",
     "charola",
+    "pago",
     "otro",
 ]
 
 DEFAULT_PURCHASE_CATALOG = [
+    {"producto": "Sueldos", "unidad_default": "pago", "proveedor_sugerido": "Sueldos", "activo": True},
     {"producto": "Pechuga de pollo", "unidad_default": "kg", "proveedor_sugerido": "Pollería", "activo": True},
     {"producto": "Papa", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
     {"producto": "Chorizo", "unidad_default": "kg", "proveedor_sugerido": "Carnicería", "activo": True},
@@ -2972,6 +3140,24 @@ def load_purchase_catalog(include_inactive=False):
         df["activo"] = df["activo"].apply(normalize_bool)
         df["producto"] = df["producto"].astype(str).str.strip()
         df = df[df["producto"] != ""].drop_duplicates(subset=["producto"], keep="first")
+    salary_item = df["producto"].str.casefold() == "sueldos"
+    catalog_changed = (
+        not salary_item.any()
+        or not df.loc[salary_item, "activo"].apply(normalize_bool).all()
+    )
+    if salary_item.any():
+        df.loc[salary_item, ["unidad_default", "proveedor_sugerido", "activo"]] = [
+            "pago", "Sueldos", True,
+        ]
+    else:
+        df = pd.concat([df, pd.DataFrame([{
+            "producto": "Sueldos",
+            "unidad_default": "pago",
+            "proveedor_sugerido": "Sueldos",
+            "activo": True,
+        }])], ignore_index=True)
+    if catalog_changed:
+        save_purchase_catalog(df)
     if not include_inactive:
         df = df[df["activo"]].copy()
     return df.sort_values("producto", key=lambda s: s.str.lower()).reset_index(drop=True)
@@ -3020,6 +3206,16 @@ def load_purchase_suppliers(include_inactive=False):
         for column in columns:
             if column not in df.columns:
                 df[column] = True if column == "activo" else ""
+    salary_supplier = df["proveedor"].astype(str).str.strip().str.casefold() == "sueldos"
+    supplier_catalog_changed = not salary_supplier.any()
+    if salary_supplier.any():
+        supplier_catalog_changed = not df.loc[salary_supplier, "activo"].apply(normalize_bool).all()
+        df.loc[salary_supplier, "activo"] = True
+        df.loc[salary_supplier, "proveedor"] = "Sueldos"
+    else:
+        df = pd.concat([df, pd.DataFrame([{"proveedor": "Sueldos", "activo": True}])], ignore_index=True)
+    if supplier_catalog_changed:
+        df[columns].to_csv(PURCHASE_SUPPLIERS_FILE, index=False, encoding="utf-8-sig")
     df["proveedor"] = df["proveedor"].astype("string").fillna("").str.strip()
     df["activo"] = df["activo"].apply(normalize_bool)
     df = df[
@@ -6518,6 +6714,164 @@ def render_configuracion():
 # APP PRINCIPAL
 # =========================
 
+def render_owner_finances():
+    st.markdown('<div class="section-title">Finanzas del dueño</div>', unsafe_allow_html=True)
+    owner_config = get_streamlit_secret_section("owner_access")
+    configured_password = (
+        str(owner_config.get("password", "")).strip()
+        if owner_config is not None
+        else ""
+    )
+    owner_password = configured_password or os.environ.get(
+        "POS_OWNER_PASSWORD",
+        "Flauteria#$",
+    )
+
+    if not st.session_state.get("owner_finance_unlocked", False):
+        st.caption("Se requiere la contraseña del dueño para consultar saldos y movimientos.")
+        with st.form("owner_finance_unlock_form"):
+            entered_password = st.text_input("Contraseña", type="password")
+            unlock_submitted = st.form_submit_button("Desbloquear finanzas", type="primary")
+        if unlock_submitted:
+            if hmac.compare_digest(
+                entered_password.encode("utf-8"),
+                owner_password.encode("utf-8"),
+            ):
+                st.session_state["owner_finance_unlocked"] = True
+                st.rerun()
+            st.error("La contraseña no es correcta.")
+        return
+
+    lock_col, _ = st.columns([1, 5])
+    with lock_col:
+        if st.button("Bloquear finanzas", key="owner_finance_lock"):
+            st.session_state["owner_finance_unlocked"] = False
+            st.rerun()
+
+    try:
+        settings = load_owner_finance_settings()
+        withdrawals = load_owner_cash_withdrawals()
+    except (OSError, ValueError, pd.errors.ParserError) as error:
+        st.error(f"No se pudieron leer los datos financieros: {error}")
+        return
+
+    st.subheader("Saldos iniciales")
+    st.caption(
+        "Define el saldo que tenías en cada lugar al inicio de la fecha elegida. "
+        "Los movimientos anteriores a esa fecha no se incluyen."
+    )
+    with st.form("owner_finance_initial_balances"):
+        initial_cols = st.columns(3)
+        with initial_cols[0]:
+            initial_date = st.date_input(
+                "Fecha de inicio del control",
+                value=settings["fecha_inicio"],
+                key="owner_finance_initial_date",
+            )
+        with initial_cols[1]:
+            initial_bank = st.number_input(
+                "Dinero inicial en banco",
+                min_value=0.0,
+                value=float(settings["saldo_inicial_banco"]),
+                step=100.0,
+                key="owner_finance_initial_bank",
+            )
+        with initial_cols[2]:
+            initial_safe = st.number_input(
+                "Dinero inicial en caja fuerte",
+                min_value=0.0,
+                value=float(settings["saldo_inicial_caja_fuerte"]),
+                step=100.0,
+                key="owner_finance_initial_safe",
+            )
+        save_initial = st.form_submit_button("Guardar saldos iniciales", type="primary")
+    if save_initial:
+        try:
+            save_owner_finance_settings(initial_date, initial_bank, initial_safe)
+        except (OSError, ValueError) as error:
+            st.error(f"No se guardaron los saldos iniciales: {error}")
+        else:
+            st.success("Saldos iniciales guardados.")
+            st.rerun()
+
+    if not OWNER_FINANCE_FILE.exists():
+        st.warning("Captura y guarda tus saldos iniciales para comenzar el control financiero.")
+
+    st.divider()
+    st.subheader("Retiro de efectivo para caja fuerte")
+    st.caption("Registra el dinero que retiraste de la caja registradora al final del día.")
+    withdrawal_date = st.date_input(
+        "Fecha del retiro",
+        value=today_cdmx(),
+        key="owner_finance_withdrawal_date",
+    )
+    existing_withdrawal = withdrawals.loc[
+        withdrawals["fecha"] == withdrawal_date, "monto"
+    ]
+    withdrawal_amount = st.number_input(
+        "Monto retirado para resguardo",
+        min_value=0.0,
+        value=float(existing_withdrawal.iloc[0]) if not existing_withdrawal.empty else 0.0,
+        step=100.0,
+        key=f"owner_finance_withdrawal_amount_{withdrawal_date.isoformat()}",
+    )
+    if st.button(
+        "Guardar retiro del día",
+        type="primary",
+        key=f"owner_finance_save_withdrawal_{withdrawal_date.isoformat()}",
+        disabled=withdrawal_date > today_cdmx(),
+    ):
+        try:
+            save_owner_cash_withdrawal(withdrawal_date, withdrawal_amount)
+        except (OSError, ValueError) as error:
+            st.error(f"No se guardó el retiro: {error}")
+        else:
+            st.success("Retiro guardado.")
+            st.rerun()
+
+    st.divider()
+    try:
+        daily = build_owner_finance_daily(settings, withdrawals)
+    except (OSError, ValueError, KeyError, pd.errors.ParserError) as error:
+        st.error(f"No se pudo calcular el resumen financiero: {error}")
+        return
+    if daily.empty:
+        st.info("No hay fechas para mostrar desde el inicio del control.")
+        return
+
+    latest = daily.iloc[-1]
+    metrics = st.columns(2)
+    metrics[0].metric("Saldo estimado en banco", money(latest["Banco al final"]))
+    metrics[1].metric("Saldo estimado en caja fuerte", money(latest["Caja fuerte al final"]))
+    st.caption(
+        "El banco suma únicamente las ventas con transferencia y el 95.5% de la terminal "
+        "del último corte registrado por fecha. Es un saldo estimado; no incluye retiros "
+        "ni otros cargos bancarios que no se registren aquí."
+    )
+
+    st.subheader("Resumen diario de caja fuerte y banco")
+    st.dataframe(
+        daily.sort_values("Fecha", ascending=False),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            column: st.column_config.NumberColumn(column, format="$%.2f")
+            for column in [
+                "Caja fuerte al inicio",
+                "Compras surtido",
+                "Retiro de caja al final del día",
+                "Caja fuerte al final",
+                "Banco al inicio",
+                "Depósito neto del último corte",
+                "Banco al final",
+            ]
+        },
+    )
+    st.caption(
+        "Las compras registradas como Surtido reducen la caja fuerte en su fecha de compra. "
+        "El saldo inicial y los movimientos se guardan en archivos locales de la aplicación."
+    )
+
 require_streamlit_cloud_access()
 
 if LOGO_FILE.exists():
@@ -6541,6 +6895,7 @@ page = st.sidebar.radio(
         "Producción",
         "Inventario",
         "Corte de caja",
+        "Finanzas (Dueño)",
         "Mermas",
         "Ventas / POS",
         "Analytics",
@@ -6550,6 +6905,9 @@ page = st.sidebar.radio(
         "Configuracion",
     ],
 )
+
+if page != "Finanzas (Dueño)":
+    st.session_state["owner_finance_unlocked"] = False
 
 if page == "Ventas / POS":
     render_pos(empleado)
@@ -6567,6 +6925,8 @@ elif page == "Checador de entradas":
     render_checador()
 elif page == "Corte de caja":
     render_corte_caja(empleado)
+elif page == "Finanzas (Dueño)":
+    render_owner_finances()
 elif page == "Gestion de pedidos":
     render_gestion_pedidos(empleado)
 elif page == "Mermas":
