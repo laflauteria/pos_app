@@ -2,6 +2,8 @@
 
 Este manual describe el funcionamiento actual de las secciones de la aplicación, dónde se guarda la información y qué revisar cuando una sincronización no se completa.
 
+Las fechas y horas generadas por la aplicación usan la zona horaria de Ciudad de México.
+
 ## Acceso y colaborador
 
 En la versión web, inicia sesión con una cuenta incluida en `app_access.allowed_emails` de Streamlit Secrets. En el menú lateral, selecciona el colaborador que está usando la aplicación. Ese nombre se guarda como responsable en los registros que lo requieren; no es una cuenta individual ni un permiso distinto.

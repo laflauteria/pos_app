@@ -3,10 +3,19 @@ import streamlit as st
 from datetime import datetime, date, time, timedelta
 from io import BytesIO
 from pathlib import Path
+from zoneinfo import ZoneInfo
 import pandas as pd
 import re
 import unicodedata
 import uuid
+
+APP_TIMEZONE = ZoneInfo("America/Mexico_City")
+
+def now_cdmx():
+    return datetime.now(APP_TIMEZONE)
+
+def today_cdmx():
+    return now_cdmx().date()
 
 st.set_page_config(
     page_title="La Flauteria - POS",
@@ -1386,7 +1395,7 @@ def send_cash_cut_to_telegram(row):
     return False, f"{result} Tampoco se pudieron adjuntar fotos: {photos_result}"
 
 def build_ticket_cliente(order_id, customer_name, payment_method, order_type, cart, total, empleado):
-    now = datetime.now()
+    now = now_cdmx()
     lines = [
         "LA FLAUTERIA",
         "Centro de Apan, Hidalgo",
@@ -1417,7 +1426,7 @@ def build_ticket_cliente(order_id, customer_name, payment_method, order_type, ca
     return "\n".join(lines)
 
 def build_ticket_cocina(order_id, customer_name, order_type, cart):
-    now = datetime.now()
+    now = now_cdmx()
     lines = [
         "TICKET COCINA",
         "-" * 32,
@@ -1442,7 +1451,7 @@ def build_ticket_cocina(order_id, customer_name, order_type, cart):
     return "\n".join(lines)
 
 def save_order(order_id, customer_name, payment_method, order_type, cart, total, empleado):
-    now = datetime.now()
+    now = now_cdmx()
     rows = []
     for item in cart:
         mods = item["modificadores"]
@@ -1565,7 +1574,7 @@ def cancel_order(pedido_id, motivo, empleado):
     df.loc[mask, "cancelado"] = "Si"
     df.loc[mask, "motivo_cancelacion"] = motivo
     df.loc[mask, "cancelado_por"] = empleado
-    df.loc[mask, "fecha_cancelacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    df.loc[mask, "fecha_cancelacion"] = now_cdmx().strftime("%Y-%m-%d %H:%M:%S")
     save_orders_df(df)
     return True
 
@@ -1597,7 +1606,7 @@ def load_expenses():
 def add_expense(fecha_value, concepto, monto, tipo, empleado, nota):
     df = load_expenses()
     row = {
-        "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "fecha_hora": now_cdmx().strftime("%Y-%m-%d %H:%M:%S"),
         "fecha": fecha_value.strftime("%Y-%m-%d"),
         "concepto": concepto,
         "monto": float(monto),
@@ -1767,7 +1776,7 @@ def load_waste():
 def add_waste(fecha_value, tipo, producto, cantidad, unidad, empleado, nota):
     df = load_waste()
     row = {
-        "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "fecha_hora": now_cdmx().strftime("%Y-%m-%d %H:%M:%S"),
         "fecha": fecha_value.strftime("%Y-%m-%d"),
         "tipo": tipo,
         "producto": producto,
@@ -2079,7 +2088,7 @@ def save_production_day(fecha_produccion, quantities, registrado_por):
     dataframe, _ = load_production()
     day_key = fecha_produccion.isoformat()
     dataframe = dataframe[dataframe["fecha"] != fecha_produccion].copy()
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = now_cdmx().strftime("%Y-%m-%d %H:%M:%S")
     record = {
         "fecha": day_key,
         "registrado_por": registrado_por,
@@ -2218,7 +2227,7 @@ def save_inventory_snapshot(fecha_inventario, momento, quantities, registrado_po
             return False, f"La cantidad de {product} no puede ser negativa."
         record[inventory_column_for_item(item, momento)] = quantity
     record["registrado_por"] = registrado_por
-    record["fecha_hora_registro"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    record["fecha_hora_registro"] = now_cdmx().strftime("%Y-%m-%d %H:%M:%S")
 
     dataframe = dataframe[dataframe["fecha"] != fecha_inventario].copy()
     dataframe = pd.concat([dataframe, pd.DataFrame([record])], ignore_index=True)
@@ -2345,8 +2354,9 @@ def calculate_attendance_hours(hora_entrada, hora_salida):
     exit_time = parse_time_value(hora_salida, None)
     if entry is None or exit_time is None:
         return ""
-    start = datetime.combine(date.today(), entry)
-    end = datetime.combine(date.today(), exit_time)
+    work_date = today_cdmx()
+    start = datetime.combine(work_date, entry)
+    end = datetime.combine(work_date, exit_time)
     hours = (end - start).total_seconds() / 3600
     if hours < 0:
         hours += 24
@@ -2364,7 +2374,7 @@ def save_attendance_record(fecha_value, colaborador, tipo_marcacion, hora_marcac
         key: "" if pd.isna(value) else value
         for key, value in previous_record.items()
     }
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    timestamp = now_cdmx().strftime("%Y-%m-%d %H:%M:%S")
     record = {
         "registro_id": record_id,
         "fecha": fecha_value.isoformat(),
@@ -2459,7 +2469,7 @@ def save_kyte_recipes(dataframe):
         return False, f"Catálogo guardado localmente, pero falló la sincronización: {error}"
 
 def get_period_dates(filter_option):
-    today = date.today()
+    today = today_cdmx()
     if filter_option == "Hoy":
         return today, today
     if filter_option == "Esta semana":
@@ -3464,9 +3474,10 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, product
         raise ValueError("El costo total debe ser un entero mayor a cero.")
     turno = normalize_shift(turno)
     costo_unitario_f = round(precio_total_f / cantidad_f, 4) if cantidad_f > 0 else 0.0
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    compra_id = f"CMP-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
-    ticket_id = ticket_id or f"TCK-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
+    now = now_cdmx()
+    now_str = now.strftime("%Y-%m-%d %H:%M:%S")
+    compra_id = f"CMP-{now.strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
+    ticket_id = ticket_id or f"TCK-{now.strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
 
     row = {
         "compra_id": compra_id,
@@ -3832,7 +3843,7 @@ def open_edit_order_dialog(pedido_id, empleado):
             if estado == "Cancelado":
                 df.loc[mask, "cancelado"] = "Si"
                 df.loc[mask, "cancelado_por"] = empleado
-                df.loc[mask, "fecha_cancelacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                df.loc[mask, "fecha_cancelacion"] = now_cdmx().strftime("%Y-%m-%d %H:%M:%S")
             save_orders_df(df)
             st.success("Pedido actualizado.")
             st.rerun()
@@ -3848,7 +3859,7 @@ def open_edit_order_dialog(pedido_id, empleado):
                 df.loc[mask, "cancelado"] = "Si"
                 df.loc[mask, "motivo_cancelacion"] = motivo_cancelacion
                 df.loc[mask, "cancelado_por"] = empleado
-                df.loc[mask, "fecha_cancelacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                df.loc[mask, "fecha_cancelacion"] = now_cdmx().strftime("%Y-%m-%d %H:%M:%S")
                 save_orders_df(df)
                 st.success("Pedido cancelado.")
                 st.rerun()
@@ -4351,7 +4362,7 @@ def render_produccion_sugerida():
         return
 
     latest_sale_date = max(sales["fecha"])
-    default_reference_date = min(date.today() - timedelta(days=1), latest_sale_date)
+    default_reference_date = min(today_cdmx() - timedelta(days=1), latest_sale_date)
     reference_date = st.date_input(
         "Último día incluido en el cálculo",
         value=default_reference_date,
@@ -4456,7 +4467,7 @@ def render_corte_caja(empleado):
         "El gasto de caja registradora se calculará automáticamente."
     )
 
-    fecha_corte = st.date_input("Fecha de corte", value=date.today())
+    fecha_corte = st.date_input("Fecha de corte", value=today_cdmx())
     turno_options = shifts_for_date(fecha_corte)
     turno_corte = st.selectbox(
         "Turno",
@@ -4576,12 +4587,13 @@ def render_corte_caja(empleado):
         type="primary",
         disabled=corte_ya_existe or not compras_confirmadas or ventas_no_cuadran,
     ):
-        corte_id = f"CJ-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:8].upper()}"
+        now = now_cdmx()
+        corte_id = f"CJ-{now.strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:8].upper()}"
         row = {
             "corte_id": corte_id,
             "fecha_corte": fecha_corte.strftime("%Y-%m-%d"),
             "turno": turno_corte,
-            "fecha_hora": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "fecha_hora": now.strftime("%Y-%m-%d %H:%M:%S"),
             "empleado": empleado,
             "colaborador": empleado,
             "dinero_inicial": dinero_inicial,
@@ -4793,7 +4805,7 @@ def render_gestion_pedidos(empleado):
         st.info("No hay pedidos.")
         return
 
-    fecha = st.date_input("Fecha", value=date.today())
+    fecha = st.date_input("Fecha", value=today_cdmx())
     df_day = filter_orders_by_date(df, fecha, fecha)
 
     if df_day.empty:
@@ -4826,7 +4838,7 @@ def render_gestion_pedidos(empleado):
 def render_operacion(empleado):
     st.markdown('<div class="section-title">Mermas</div>', unsafe_allow_html=True)
     st.subheader("Registrar merma, sobrante o faltante")
-    fecha_m = st.date_input("Fecha", value=date.today(), key="fecha_merma")
+    fecha_m = st.date_input("Fecha", value=today_cdmx(), key="fecha_merma")
     tipo = st.radio("Tipo", ["Merma", "Sobrante", "Faltante"], horizontal=True)
     producto = st.selectbox("Producto", WASTE_PRODUCTS, key="waste_product")
     producto_detalle = ""
@@ -4902,7 +4914,7 @@ def render_checador():
         status_type, status_message = st.session_state.pop("attendance_status")
         getattr(st, status_type)(status_message)
 
-    selected_date = st.date_input("Fecha de asistencia", value=date.today(), key="attendance_date")
+    selected_date = st.date_input("Fecha de asistencia", value=today_cdmx(), key="attendance_date")
     collaborator = st.selectbox("Colaborador", members, key="attendance_member")
     existing = attendance[
         (attendance["fecha"] == selected_date)
@@ -4984,7 +4996,7 @@ def render_produccion(empleado):
         status_type, status_message = st.session_state.pop("production_status")
         getattr(st, status_type)(status_message)
 
-    selected_date = st.date_input("Día de producción", value=date.today(), key="production_date")
+    selected_date = st.date_input("Día de producción", value=today_cdmx(), key="production_date")
     current_day = production[production["fecha"] == selected_date] if not production.empty else production
     existing_values = (
         current_day.iloc[-1].to_dict() if not current_day.empty else {}
@@ -5114,7 +5126,7 @@ def render_inventario(empleado):
 
     selected_date = st.date_input(
         "Día del inventario",
-        value=date.today(),
+        value=today_cdmx(),
         key="inventory_date",
     )
     selected_stage = st.selectbox(
@@ -5253,7 +5265,7 @@ def render_requisicion(empleado):
     st.markdown('<div class="section-title">Requisicion de compras</div>', unsafe_allow_html=True)
     st.caption("Lista para pedir material para mañana. Excluye mantenimiento y utensilios.")
 
-    fecha_para_compra = st.date_input("Fecha para la compra/preparacion", value=date.today() + timedelta(days=1))
+    fecha_para_compra = st.date_input("Fecha para la compra/preparacion", value=today_cdmx() + timedelta(days=1))
 
     st.subheader("Capturar requisicion")
     st.write("Ajusta la medida de cada insumo. Deja en 0 lo que no se va a pedir.")
@@ -5274,7 +5286,7 @@ def render_requisicion(empleado):
 
     if st.button("Guardar requisicion", width="stretch", type="primary"):
         rows = []
-        now = datetime.now()
+        now = now_cdmx()
         for _, r in edited.iterrows():
             medida = float(r.get("medida", 0) or 0)
             descripcion = str(r.get("descripcion", "")).strip()
@@ -5282,7 +5294,7 @@ def render_requisicion(empleado):
             if descripcion and medida > 0:
                 rows.append({
                     "fecha_hora": now.strftime("%Y-%m-%d %H:%M:%S"),
-                    "fecha_requisicion": date.today().strftime("%Y-%m-%d"),
+                    "fecha_requisicion": today_cdmx().strftime("%Y-%m-%d"),
                     "fecha_para_compra": fecha_para_compra.strftime("%Y-%m-%d"),
                     "empleado": empleado,
                     "descripcion": descripcion,
@@ -5367,7 +5379,7 @@ def render_compras(empleado):
         st.subheader("Nueva compra a proveedor")
         c_top1, c_top2, c_top3, c_top4 = st.columns(4)
         with c_top1:
-            fecha_compra = st.date_input("Fecha de compra", value=date.today(), key="compra_fecha")
+            fecha_compra = st.date_input("Fecha de compra", value=today_cdmx(), key="compra_fecha")
         with c_top2:
             turno_compra = st.selectbox(
                 "Turno",
@@ -5527,7 +5539,7 @@ def render_compras(empleado):
             else:
                 saved_rows = []
                 sheets_errors = []
-                ticket_id = f"TCK-{datetime.now().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
+                ticket_id = f"TCK-{now_cdmx().strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}"
                 for item in items_to_save:
                     if item["new_product"]:
                         add_item_to_purchase_catalog(
@@ -5582,7 +5594,7 @@ def render_compras(empleado):
         )
         fecha_evidencia = st.date_input(
             "Fecha de compra de los tickets",
-            value=date.today(),
+            value=today_cdmx(),
             key="fecha_evidencia_compra",
         )
         turno_evidencia = st.selectbox(
@@ -5636,8 +5648,8 @@ def render_compras(empleado):
             st.caption("Los gráficos aparecerán cuando haya registros.")
         else:
             valid_dates = [value for value in df_p["fecha_compra"].dropna().tolist() if isinstance(value, date)]
-            min_purchase_date = min(valid_dates) if valid_dates else date.today()
-            max_purchase_date = max(valid_dates) if valid_dates else date.today()
+            min_purchase_date = min(valid_dates) if valid_dates else today_cdmx()
+            max_purchase_date = max(valid_dates) if valid_dates else today_cdmx()
             f1, f2, f3 = st.columns([1, 1, 1])
             with f1:
                 filtro_fecha = st.selectbox(
@@ -5658,7 +5670,7 @@ def render_compras(empleado):
                     else:
                         st.info(sync_msg)
 
-            hoy = date.today()
+            hoy = today_cdmx()
             if filtro_fecha == "Hoy":
                 fecha_inicio, fecha_fin = hoy, hoy
             elif filtro_fecha == "Últimos 7 días":
