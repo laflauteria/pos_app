@@ -4,6 +4,7 @@ from datetime import datetime, date, time, timedelta
 from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
+import json
 import pandas as pd
 import re
 import unicodedata
@@ -1193,10 +1194,230 @@ def load_purchase_evidence_for_telegram(purchase_date, turno=FIRST_SHIFT):
     except ValueError as error:
         return [], f"Drive devolvió una respuesta inválida: {error}"
 
-def format_cash_cut_telegram_message(row):
+def filter_cash_purchases_for_cut(purchases, purchase_date, turno):
+    purchase_date = pd.to_datetime(purchase_date, errors="coerce")
+    if pd.isna(purchase_date):
+        return purchases.iloc[0:0].copy()
+
+    purchases_for_cut = purchases[purchases["fecha_compra"] == purchase_date.date()].copy()
+    purchases_for_cut = purchases_for_cut[
+        purchases_for_cut["turno"].apply(normalize_shift) == normalize_shift(turno)
+    ]
+    return purchases_for_cut[
+        purchases_for_cut["forma_pago"].astype(str).str.strip().str.casefold()
+        == "caja registradora".casefold()
+    ].copy()
+
+def summarize_cash_purchases_by_supplier(purchases):
+    if purchases.empty:
+        return []
+
+    supplier = purchases["proveedor_detalle"].fillna("").astype(str).str.strip()
+    provider_names = purchases["proveedor"].fillna("").astype(str).str.strip()
+    supplier = supplier.where(supplier != "", provider_names).replace("", "Proveedor sin nombre")
+    supplier_key = supplier.str.casefold()
+    grouped_purchases = purchases.assign(
+        _supplier=supplier,
+        _supplier_key=supplier_key,
+    )
+    details = []
+    for _, group in grouped_purchases.groupby("_supplier_key", sort=False):
+        details.append({
+            "proveedor": group["_supplier"].iloc[0],
+            "precio_total": float(
+                pd.to_numeric(group["precio_total"], errors="coerce").fillna(0).sum()
+            ),
+        })
+    return details
+
+def cash_cut_purchase_details(row):
+    snapshot = row.get("detalle_compras_caja")
+    if snapshot is not None and not pd.isna(snapshot) and str(snapshot).strip():
+        details = json.loads(str(snapshot))
+        if not isinstance(details, list):
+            raise ValueError("El detalle de compras guardado en el corte no es válido.")
+        if not all(isinstance(item, dict) for item in details):
+            raise ValueError("El detalle de compras guardado en el corte no es válido.")
+        if not details or all("proveedor" in item for item in details):
+            return details
+
+    purchase_date = pd.to_datetime(row.get("fecha_corte"), errors="coerce")
+    if pd.isna(purchase_date):
+        return []
+    purchases = filter_cash_purchases_for_cut(
+        load_purchases(),
+        purchase_date.date(),
+        row.get("turno", FIRST_SHIFT),
+    )
+    return summarize_cash_purchases_by_supplier(purchases)
+
+def cash_cut_daily_report_lines(row):
+    snapshot = row.get("resumen_registros_dia")
+    if snapshot is not None and not pd.isna(snapshot) and str(snapshot).strip():
+        report = json.loads(str(snapshot))
+        if not isinstance(report, list) or not all(isinstance(line, str) for line in report):
+            raise ValueError("El resumen diario guardado en el corte no es válido.")
+        return report
+
+    report_date = pd.to_datetime(row.get("fecha_corte"), errors="coerce")
+    if pd.isna(report_date):
+        return [
+            "REGISTROS DEL DÍA",
+            "⚠️ No se pudo consultar la información: la fecha del corte no es válida.",
+        ]
+    report_date = report_date.date()
+    turno = row.get("turno", FIRST_SHIFT)
+    lines = ["REGISTROS DEL DÍA"]
+
+    purchase_count = row.get("compras_registradas_turno")
+    if purchase_count is None or pd.isna(purchase_count) or purchase_count == "":
+        purchases = load_purchases()
+        purchases_for_cut = purchases[
+            (purchases["fecha_compra"] == report_date)
+            & (purchases["turno"].apply(normalize_shift) == normalize_shift(turno))
+        ]
+        purchase_count = len(purchases_for_cut)
+    purchase_count = int(purchase_count)
+    if not purchase_count:
+        lines.append("⚠️ Sin registros de compras; confirmar si no hubo compras.")
+
+    production, production_error = load_production()
+    production_day = production[production["fecha"] == report_date]
+    if production_day.empty:
+        if production_error:
+            lines.append(
+                "Producción: ⚠️ No se pudo verificar Google Sheets y no hay registro local."
+            )
+        else:
+            lines.append(
+                "Producción: ⚠️ NO SE INGRESÓ INFORMACIÓN DE LA PRODUCCIÓN DEL DÍA."
+            )
+    else:
+        production_row = production_day.iloc[-1]
+        production_values = []
+        missing_production = 0
+        for item in PRODUCTION_ITEMS:
+            column = production_column_for_item(item)
+            quantity = pd.to_numeric(
+                pd.Series([production_row.get(column)]),
+                errors="coerce",
+            ).iloc[0]
+            if pd.isna(quantity):
+                missing_production += 1
+            else:
+                production_values.append((item, float(quantity)))
+
+        if not production_values:
+            lines.append(
+                "Producción: ⚠️ Hay registro, pero no tiene cantidades capturadas."
+            )
+        elif all(quantity == 0 for _, quantity in production_values):
+            lines.append(
+                "Producción: Todo en 0; puede significar que no hubo producción "
+                "o que falta completar el registro."
+            )
+        else:
+            lines.append("Producción:")
+            for item, quantity in production_values:
+                if quantity:
+                    lines.append(
+                        f"  - {item['producto']}: {quantity:g} {item['unidad']}"
+                    )
+        if missing_production:
+            lines.append(
+                f"  ⚠️ Registro incompleto: faltan {missing_production} cantidades."
+            )
+    if production_error:
+        lines.append(
+            "⚠️ No se pudo consultar Google Sheets de producción; "
+            "se muestran los datos disponibles localmente."
+        )
+
+    inventory, inventory_error = load_inventory()
+    inventory_day = inventory[inventory["fecha"] == report_date]
+    inventory_row = inventory_day.iloc[-1] if not inventory_day.empty else None
+    for stage, label in [
+        (INVENTORY_STAGES[0], "Inventario inicial"),
+        (INVENTORY_STAGES[1], "Inventario final"),
+    ]:
+        if inventory_row is None:
+            status = "Pendiente de registrar"
+        else:
+            stage_columns = [
+                inventory_column_for_item(item, stage)
+                for item in PRODUCTION_ITEMS
+            ]
+            values = pd.to_numeric(inventory_row[stage_columns], errors="coerce")
+            recorded_count = int(values.notna().sum())
+            if recorded_count == len(stage_columns):
+                status = "Registrado"
+            elif recorded_count:
+                status = f"Incompleto ({recorded_count}/{len(stage_columns)} cantidades)"
+            else:
+                status = "Pendiente de registrar"
+        if inventory_error:
+            status += " (no se pudo verificar Google Sheets)"
+        lines.append(f"{label}: {status}")
+    if inventory_error:
+        lines.append(
+            "⚠️ Se muestran los datos de inventario disponibles localmente."
+        )
+
+    attendance, attendance_error = load_attendance()
+    attendance_day = attendance[attendance["fecha"] == report_date]
+    entries = []
+    exits = []
+    pending = []
+    for _, record in attendance_day.iterrows():
+        collaborator = str(record["colaborador"]).strip()
+        entry = str(record["hora_entrada"]).strip()
+        exit_time = str(record["hora_salida"]).strip()
+        if entry and entry.lower() != "nan":
+            entries.append(f"{collaborator} ({entry[:5]})")
+        if exit_time and exit_time.lower() != "nan":
+            exits.append(f"{collaborator} ({exit_time[:5]})")
+        if not entry or entry.lower() == "nan" or not exit_time or exit_time.lower() == "nan":
+            missing = []
+            if not entry or entry.lower() == "nan":
+                missing.append("entrada")
+            if not exit_time or exit_time.lower() == "nan":
+                missing.append("salida")
+            pending.append(f"{collaborator} (sin {' y '.join(missing)})")
+    lines.extend([
+        "Asistencia:",
+        f"  Entradas: {', '.join(entries) if entries else 'Sin registros'}",
+        f"  Salidas: {', '.join(exits) if exits else 'Sin registros'}",
+        f"  Pendiente: {'⚠️ ' if pending else ''}{'; '.join(pending) if pending else 'Ninguno'}",
+    ])
+    if attendance_error:
+        lines.append(
+            "⚠️ No se pudo consultar Google Sheets de asistencia; "
+            "se muestran los datos disponibles localmente."
+        )
+
+    waste = load_waste()
+    waste_day = waste[
+        (waste["fecha"] == report_date)
+        & (waste["tipo"].astype(str).str.strip().str.casefold() == "merma")
+    ]
+    if waste_day.empty:
+        lines.append("Mermas: Sin registros; confirmar si no hubo merma.")
+    else:
+        lines.append("Mermas: Sí")
+        for _, record in waste_day.iterrows():
+            lines.append(
+                f"  - {record['producto']}: {record['cantidad']:g} {record['unidad']}"
+            )
+
+    return lines
+
+def format_cash_cut_telegram_message(row, purchase_details=None):
     def amount(column, default=0):
         value = row.get(column, default)
         return 0 if pd.isna(value) or value == "" else float(value)
+
+    if purchase_details is None:
+        purchase_details = cash_cut_purchase_details(row)
 
     fecha = str(row.get("fecha_corte", ""))
     venta_total = amount("venta_total")
@@ -1225,14 +1446,29 @@ def format_cash_cut_telegram_message(row):
         f"  Terminal: {money_integer(venta_terminal)}",
         f"  Transferencias: {money_integer(venta_transferencia)}",
         f"Compras pagadas de caja: {money_integer(amount('compras_caja_registradora', amount('gastos_caja')))}",
+        "Detalle de gastos por proveedor:",
+    ]
+    if purchase_details:
+        for purchase in purchase_details:
+            lines.append(
+                f"  - {purchase.get('proveedor', 'Proveedor')}: "
+                f"{money_integer(purchase.get('precio_total', 0))}"
+            )
+    else:
+        lines.append("  Sin compras pagadas de caja.")
+    purchase_count = row.get("compras_registradas_turno")
+    if purchase_count is not None and not pd.isna(purchase_count) and purchase_count != "":
+        lines.append(f"Compras registradas del turno: {int(purchase_count)}")
+    lines.extend([
         f"Efectivo esperado: {money_integer(amount('efectivo_esperado'))}",
         f"Efectivo contado: {money_integer(amount('efectivo_contado'))}",
         resultado,
         f"Folio: {row.get('corte_id', '')}",
-    ]
+    ])
     note = str(row.get("nota", "")).strip()
-    if note and note.lower() != "nan":
-        lines.append(f"Nota: {note[:500]}")
+    note_text = note[:500] if note and note.lower() != "nan" else "Sin nota"
+    lines.append(f"Nota: {note_text}")
+    lines.extend(["-" * 30, *cash_cut_daily_report_lines(row), "-" * 30])
     return "\n".join(lines)
 
 def send_telegram_photos(photos, bot_token, chat_id, caption=None):
@@ -1325,6 +1561,22 @@ def send_cash_cut_photos_to_telegram(row):
     sent_count, result = send_telegram_photos(photos, bot_token, chat_id)
     return sent_count == len(photos), result
 
+def split_telegram_message(message):
+    chunks = []
+    remaining = message
+    while remaining:
+        if len(remaining) <= 4000:
+            chunks.append(remaining)
+            break
+        split_at = remaining.rfind("\n", 0, 4000)
+        if split_at <= 0:
+            split_at = 4000
+        else:
+            split_at += 1
+        chunks.append(remaining[:split_at])
+        remaining = remaining[split_at:]
+    return chunks
+
 def send_cash_cut_to_telegram(row):
     telegram_config = get_streamlit_secret_section("telegram")
     if telegram_config is None:
@@ -1340,26 +1592,30 @@ def send_cash_cut_to_telegram(row):
         return False, f"Falta la librería requests para enviar a Telegram: {error}"
 
     message = format_cash_cut_telegram_message(row)
+    text_chunks = split_telegram_message(message)
 
     def send_text_summary():
-        try:
-            response = requests.post(
-                f"https://api.telegram.org/bot{bot_token}/sendMessage",
-                data={"chat_id": chat_id, "text": message},
-                timeout=30,
-            )
-            response.raise_for_status()
-            result = response.json()
-            if not result.get("ok"):
-                return False, (
-                    "Telegram rechazó el mensaje: "
-                    f"{result.get('description', 'error desconocido')}."
+        for index, text_chunk in enumerate(text_chunks, start=1):
+            try:
+                response = requests.post(
+                    f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                    data={"chat_id": chat_id, "text": text_chunk},
+                    timeout=30,
                 )
-            return True, "Resumen enviado a Telegram como mensaje."
-        except requests.RequestException as error:
-            return False, f"No se pudo enviar el corte a Telegram: {error}"
-        except ValueError as error:
-            return False, f"Telegram devolvió una respuesta inválida: {error}"
+                response.raise_for_status()
+                result = response.json()
+                if not result.get("ok"):
+                    return False, (
+                        f"Telegram rechazó el mensaje {index} de {len(text_chunks)}: "
+                        f"{result.get('description', 'error desconocido')}."
+                    )
+            except requests.RequestException as error:
+                return False, f"No se pudo enviar el corte a Telegram: {error}"
+            except ValueError as error:
+                return False, f"Telegram devolvió una respuesta inválida: {error}"
+        if len(text_chunks) > 1:
+            return True, f"Resumen enviado a Telegram en {len(text_chunks)} mensajes."
+        return True, "Resumen enviado a Telegram como mensaje."
 
     purchase_date = pd.to_datetime(row.get("fecha_corte"), errors="coerce")
     if pd.isna(purchase_date):
@@ -1378,6 +1634,21 @@ def send_cash_cut_to_telegram(row):
         return False, f"{result} Error adicional al leer las fotos: {photos_error}"
     if not photos:
         return send_text_summary()
+
+    if len(message) > 1024:
+        sent, result = send_text_summary()
+        if not sent:
+            return False, result
+        sent_count, photos_result = send_telegram_photos(
+            photos,
+            bot_token,
+            chat_id,
+        )
+        if sent_count == len(photos):
+            return True, f"{result} {photos_result}"
+        if sent_count:
+            return True, f"{result} Resumen enviado con fotos parciales. {photos_result}"
+        return True, f"{result}, pero no se pudieron adjuntar fotos: {photos_result}"
 
     sent_count, photos_result = send_telegram_photos(
         photos,
@@ -1622,6 +1893,7 @@ def load_cash_cuts():
         "corte_id", "fecha_corte", "turno", "fecha_hora", "empleado", "colaborador",
         "dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia",
         "venta_tarjeta", "venta_terminal", "gastos_caja", "compras_caja_registradora",
+        "compras_registradas_turno", "detalle_compras_caja", "resumen_registros_dia",
         "efectivo_esperado", "efectivo_contado", "sobrante_faltante", "nota",
         "sincronizado_gsheets", "telegram_estado",
     ]
@@ -4486,9 +4758,8 @@ def render_corte_caja(empleado):
     compras_dia = compras_dia[
         compras_dia["turno"].apply(normalize_shift) == normalize_shift(turno_corte)
     ].copy()
-    compras_caja = compras_dia[
-        compras_dia["forma_pago"].astype(str).str.strip().str.casefold() == "caja registradora".casefold()
-    ]
+    compras_caja = filter_cash_purchases_for_cut(compras, fecha_corte, turno_corte)
+    purchase_details = summarize_cash_purchases_by_supplier(compras_caja)
     compras_caja_registradora = int(
         round(float(pd.to_numeric(compras_caja["precio_total"], errors="coerce").fillna(0).sum()))
     )
@@ -4604,6 +4875,8 @@ def render_corte_caja(empleado):
             "venta_transferencia": venta_transferencia,
             "gastos_caja": compras_caja_registradora,
             "compras_caja_registradora": compras_caja_registradora,
+            "compras_registradas_turno": len(compras_dia),
+            "detalle_compras_caja": json.dumps(purchase_details, ensure_ascii=False),
             "efectivo_esperado": efectivo_esperado,
             "efectivo_contado": efectivo_contado,
             "sobrante_faltante": sobrante_faltante,
@@ -4611,6 +4884,10 @@ def render_corte_caja(empleado):
             "sincronizado_gsheets": "No",
             "telegram_estado": "Pendiente",
         }
+        row["resumen_registros_dia"] = json.dumps(
+            cash_cut_daily_report_lines(row),
+            ensure_ascii=False,
+        )
         gs_ok, gs_msg = add_cash_cut(row)
         telegram_ok, telegram_msg = send_cash_cut_to_telegram(row)
         messages = [
