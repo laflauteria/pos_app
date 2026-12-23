@@ -48,6 +48,7 @@ ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KY
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
 KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
 KYTE_SALES_FOLDER_ID = "18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2"
+PURCHASE_EVIDENCE_FOLDER_ID = "1vIWNVf3HiWz6wHE7GCN33a95qu-64b0f"
 
 ASSETS_DIR = Path("assets")
 ASSETS_DIR.mkdir(exist_ok=True)
@@ -903,6 +904,111 @@ def load_kyte_csv_from_drive():
     except ValueError as error:
         raise RuntimeError(f"Drive devolvió una respuesta inválida: {error}") from error
 
+def next_purchase_evidence_number(existing_file_names, purchase_date):
+    date_prefix = purchase_date.strftime("%Y%m%d")
+    pattern = re.compile(
+        rf"^{re.escape(date_prefix)}_imagen(\d+)\.(?:jpg|jpeg|png|webp)$",
+        flags=re.IGNORECASE,
+    )
+    existing_numbers = [
+        int(match.group(1))
+        for file_name in existing_file_names
+        if (match := pattern.match(str(file_name)))
+    ]
+    return max(existing_numbers, default=0) + 1
+
+def upload_purchase_evidence(photo, purchase_date):
+    try:
+        import json
+        from google.auth.transport.requests import AuthorizedSession
+        from google.auth.exceptions import GoogleAuthError
+        from google.oauth2.service_account import Credentials
+        from requests.exceptions import RequestException
+    except ImportError as error:
+        return False, f"Faltan librerías para subir imágenes a Google Drive: {error}"
+
+    mime_types = {
+        "image/jpeg": "jpg",
+        "image/png": "png",
+        "image/webp": "webp",
+    }
+    extension = mime_types.get(photo.type)
+    if not extension:
+        return False, "La cámara devolvió un formato de imagen no compatible."
+
+    try:
+        credentials = load_gsheets_credentials(
+            Credentials,
+            ["https://www.googleapis.com/auth/drive"],
+        )
+    except (GoogleAuthError, OSError, ValueError) as error:
+        return False, f"No se pudieron cargar las credenciales de Google: {error}"
+    if credentials is None:
+        return False, "Configura las credenciales de Google de la aplicación para subir evidencias."
+
+    api_url = "https://www.googleapis.com/drive/v3/files"
+    date_prefix = purchase_date.strftime("%Y%m%d")
+    try:
+        session = AuthorizedSession(credentials)
+        file_names = []
+        page_token = None
+        while True:
+            params = {
+                "q": (
+                    f"'{PURCHASE_EVIDENCE_FOLDER_ID}' in parents "
+                    f"and name contains '{date_prefix}_imagen' and trashed = false"
+                ),
+                "fields": "nextPageToken,files(id,name)",
+                "pageSize": 1000,
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            response = session.get(api_url, params=params, timeout=30)
+            response.raise_for_status()
+            listing = response.json()
+            file_names.extend(
+                item.get("name", "")
+                for item in listing.get("files", [])
+            )
+            page_token = listing.get("nextPageToken")
+            if not page_token:
+                break
+
+        image_number = next_purchase_evidence_number(file_names, purchase_date)
+        file_name = f"{date_prefix}_imagen{image_number}.{extension}"
+        metadata = {
+            "name": file_name,
+            "parents": [PURCHASE_EVIDENCE_FOLDER_ID],
+        }
+        upload_response = session.post(
+            "https://www.googleapis.com/upload/drive/v3/files",
+            params={
+                "uploadType": "multipart",
+                "fields": "id,name",
+                "supportsAllDrives": "true",
+            },
+            files={
+                "metadata": ("metadata", json.dumps(metadata), "application/json"),
+                "file": (file_name, photo.getvalue(), photo.type),
+            },
+            timeout=60,
+        )
+        upload_response.raise_for_status()
+        uploaded_file = upload_response.json()
+        if not uploaded_file.get("id"):
+            return False, "Google Drive no confirmó el archivo subido."
+        return True, f"Imagen guardada en Drive como {file_name}."
+    except (RequestException, GoogleAuthError) as error:
+        return False, (
+            "No se pudo subir la imagen. Verifica que la carpeta de evidencias exista "
+            "y esté compartida con la cuenta de servicio como Editor. "
+            f"Detalle: {error}"
+        )
+    except ValueError as error:
+        return False, f"Google Drive devolvió una respuesta inválida: {error}"
+
 def build_ticket_cliente(order_id, customer_name, payment_method, order_type, cart, total, empleado):
     now = datetime.now()
     lines = [
@@ -1686,20 +1792,27 @@ def parse_time_value(value, default_value):
     except (TypeError, ValueError):
         return default_value
 
-def save_attendance_record(fecha_value, colaborador, hora_entrada, hora_salida, registrado_por):
-    dataframe = load_local_records(ATTENDANCE_FILE, ATTENDANCE_SHEET_COLUMNS)
-    dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+def save_attendance_record(fecha_value, colaborador, tipo_marcacion, hora_marcacion):
+    dataframe, _ = load_attendance()
     record_id = f"{fecha_value.isoformat()}|{colaborador}"
+    existing = dataframe[
+        dataframe["registro_id"].astype(str) == record_id
+    ] if not dataframe.empty else pd.DataFrame()
+    previous_record = existing.iloc[-1].to_dict() if not existing.empty else {}
     timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     record = {
         "registro_id": record_id,
         "fecha": fecha_value.isoformat(),
         "colaborador": colaborador,
-        "hora_entrada": hora_entrada.strftime("%H:%M"),
-        "hora_salida": hora_salida.strftime("%H:%M"),
-        "registrado_por": registrado_por,
+        "hora_entrada": previous_record.get("hora_entrada", ""),
+        "hora_salida": previous_record.get("hora_salida", ""),
+        "registrado_por": previous_record.get("registrado_por", ""),
         "fecha_hora_registro": timestamp,
     }
+    record["hora_entrada" if tipo_marcacion == "entrada" else "hora_salida"] = (
+        hora_marcacion.strftime("%H:%M")
+    )
+    dataframe = load_local_records(ATTENDANCE_FILE, ATTENDANCE_SHEET_COLUMNS)
     dataframe = dataframe[dataframe["registro_id"].astype(str) != record_id].copy()
     dataframe = pd.concat([dataframe, pd.DataFrame([record])], ignore_index=True)
     dataframe.to_csv(ATTENDANCE_FILE, index=False, encoding="utf-8-sig")
@@ -1709,7 +1822,8 @@ def save_attendance_record(fecha_value, colaborador, hora_entrada, hora_salida, 
     try:
         upsert_records_to_worksheet(worksheet, [record], "registro_id")
         read_attendance_sheet_records.clear()
-        return True, "Entrada y salida guardadas y sincronizadas con Google Sheets."
+        label = "entrada" if tipo_marcacion == "entrada" else "salida"
+        return True, f"Hora de {label} guardada y sincronizada con Google Sheets."
     except Exception as error:
         return False, f"Checador guardado localmente, pero falló la sincronización: {error}"
 
@@ -3966,11 +4080,11 @@ def render_operacion(empleado):
         hide_index=True,
     )
 
-def render_checador(empleado):
+def render_checador():
     st.markdown('<div class="section-title">Checador de entradas</div>', unsafe_allow_html=True)
     st.info(
-        "Cada registro representa la entrada y salida de una persona en una fecha. "
-        "Se guarda en la pestaña Checador_Entradas del Google Sheet de asistencia."
+        "Registra la entrada y la salida por separado. Puedes guardar la entrada aunque "
+        "todavía no sepas a qué hora saldrá la persona."
     )
     members = load_team_members()
     if not members:
@@ -3993,51 +4107,61 @@ def render_checador(empleado):
         & (attendance["colaborador"].astype(str) == collaborator)
     ] if not attendance.empty else pd.DataFrame()
     existing_row = existing.iloc[-1] if not existing.empty else None
-    default_entry = parse_time_value(
+    entry_value = parse_time_value(
         existing_row["hora_entrada"] if existing_row is not None else "",
         time(8, 30),
     )
-    default_exit = parse_time_value(
+    exit_value = parse_time_value(
         existing_row["hora_salida"] if existing_row is not None else "",
         time(18, 0),
     )
-    registrar_index = members.index(empleado) if empleado in members else 0
-    with st.form("form_checador"):
-        time_columns = st.columns(2)
-        hora_entrada = time_columns[0].time_input(
-            "Hora de entrada",
-            value=default_entry,
-            key=f"attendance_entry_{selected_date}_{collaborator}",
-        )
-        hora_salida = time_columns[1].time_input(
-            "Hora de salida",
-            value=default_exit,
-            key=f"attendance_exit_{selected_date}_{collaborator}",
-        )
-        registrado_por = st.selectbox(
-            "Registrado por",
-            members,
-            index=registrar_index,
-            key="attendance_registered_by",
-        )
-        if st.form_submit_button("Guardar asistencia", width="stretch", type="primary"):
-            success, message = save_attendance_record(
-                selected_date,
-                collaborator,
-                hora_entrada,
-                hora_salida,
-                registrado_por,
+    entry_column, exit_column = st.columns(2)
+    with entry_column:
+        st.subheader("Registrar hora de entrada")
+        with st.form("form_checador_entrada"):
+            hora_entrada = st.time_input(
+                "Hora de entrada",
+                value=entry_value,
+                key=f"attendance_entry_{selected_date}_{collaborator}",
             )
-            st.session_state["attendance_status"] = (
-                "success" if success else "warning",
-                message,
+            if st.form_submit_button("Guardar entrada", width="stretch", type="primary"):
+                success, message = save_attendance_record(
+                    selected_date,
+                    collaborator,
+                    "entrada",
+                    hora_entrada,
+                )
+                st.session_state["attendance_status"] = (
+                    "success" if success else "warning",
+                    message,
+                )
+                st.rerun()
+    with exit_column:
+        st.subheader("Registrar hora de salida")
+        with st.form("form_checador_salida"):
+            hora_salida = st.time_input(
+                "Hora de salida",
+                value=exit_value,
+                key=f"attendance_exit_{selected_date}_{collaborator}",
             )
-            st.rerun()
+            if st.form_submit_button("Guardar salida", width="stretch", type="primary"):
+                success, message = save_attendance_record(
+                    selected_date,
+                    collaborator,
+                    "salida",
+                    hora_salida,
+                )
+                st.session_state["attendance_status"] = (
+                    "success" if success else "warning",
+                    message,
+                )
+                st.rerun()
 
     st.subheader("Asistencias registradas")
     attendance, read_error = load_attendance()
     if not attendance.empty:
         display = attendance.sort_values(["fecha", "colaborador"], ascending=[False, True])
+        display = display.drop(columns=["registrado_por"], errors="ignore")
         st.dataframe(display, width="stretch", hide_index=True)
     else:
         st.info("No hay asistencias guardadas.")
@@ -4400,8 +4524,9 @@ def render_compras(empleado):
     st.markdown('<div class="section-title">Compras de proveedores</div>', unsafe_allow_html=True)
     st.caption("Registra todos los productos de un mismo ticket en una sola compra.")
 
-    tab_reg, tab_hist, tab_dicc = st.tabs([
+    tab_reg, tab_evidencias, tab_hist, tab_dicc = st.tabs([
         "Registrar compra",
+        "Evidencias",
         "Compras registradas",
         "Diccionario de productos",
     ])
@@ -4635,6 +4760,46 @@ def render_compras(empleado):
                 st.session_state.compra_form_rows = [0]
                 st.session_state.compra_form_next_row = 1
                 st.rerun()
+
+    with tab_evidencias:
+        st.subheader("Tomar foto del ticket")
+        st.caption(
+            "Usa la cámara de la tablet. Las imágenes se guardan en Drive con el día de la compra "
+            "y un número consecutivo."
+        )
+        st.markdown(
+            f"[Abrir carpeta de evidencias](https://drive.google.com/drive/folders/"
+            f"{PURCHASE_EVIDENCE_FOLDER_ID})"
+        )
+        fecha_evidencia = st.date_input(
+            "Fecha de compra de los tickets",
+            value=date.today(),
+            key="fecha_evidencia_compra",
+        )
+        siguiente_key = f"evidencia_siguiente_{fecha_evidencia.isoformat()}"
+        siguiente_numero = int(st.session_state.get(siguiente_key, 1))
+        foto = st.camera_input(
+            "Captura la imagen del ticket",
+            key=f"evidencia_camera_{fecha_evidencia.isoformat()}_{siguiente_numero}",
+            resolution="1080p",
+        )
+        if foto is not None:
+            st.image(foto, caption="Vista previa del ticket", width=400)
+            if st.button(
+                "Subir imagen a Drive",
+                type="primary",
+                width="stretch",
+                key=f"subir_evidencia_{fecha_evidencia.isoformat()}_{siguiente_numero}",
+            ):
+                uploaded, upload_message = upload_purchase_evidence(foto, fecha_evidencia)
+                if uploaded:
+                    st.session_state[siguiente_key] = siguiente_numero + 1
+                    st.success(upload_message)
+                    st.rerun()
+                else:
+                    st.error(upload_message)
+        else:
+            st.info("Toma la foto desde este dispositivo; podrás revisar la imagen antes de subirla.")
 
     with tab_hist:
         st.subheader("Historial de compras")
@@ -5217,15 +5382,15 @@ else:
 page = st.sidebar.radio(
     "Seccion",
     [
-        "Ventas / POS",
+        "Checador de entradas",
         "Compras",
-        "Analytics",
         "Producción",
         "Inventario",
-        "Producción sugerida",
-        "Checador de entradas",
-        "Mermas",
         "Corte de caja",
+        "Mermas",
+        "Ventas / POS",
+        "Analytics",
+        "Producción sugerida",
         "Gestion de pedidos",
         "Requisicion de compras",
         "Configuracion",
@@ -5245,7 +5410,7 @@ elif page == "Inventario":
 elif page == "Producción sugerida":
     render_produccion_sugerida()
 elif page == "Checador de entradas":
-    render_checador(empleado)
+    render_checador()
 elif page == "Corte de caja":
     render_corte_caja(empleado)
 elif page == "Gestion de pedidos":

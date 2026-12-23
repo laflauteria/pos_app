@@ -18,11 +18,12 @@ Permite armar pedidos con productos activos del catálogo, seleccionar modificad
 
 ### Compras
 
-Tiene tres pestañas internas:
+Tiene cuatro pestañas internas:
 
 1. **Registrar compra:** captura fecha, proveedor y origen del pago. Un ticket puede contener varios productos; se agrega una fila por producto y todas comparten un identificador de ticket. Cantidad y costo total se capturan en enteros. Si el proveedor es **Otro**, se escribe su nombre solo para ese registro.
-2. **Compras registradas:** permite filtrar por fechas y proveedor, ver totales por proveedor, descargar CSV y editar o eliminar filas. Pulsa **Guardar cambios** para aplicar las modificaciones y sincronizarlas cuando sea posible.
-3. **Diccionario de productos:** administra los nombres estándar, unidades habituales y proveedores sugeridos. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
+2. **Evidencias:** selecciona la fecha de compra, toma la foto del ticket con la cámara del dispositivo, revisa la vista previa y súbela a la [carpeta de Drive de evidencias](https://drive.google.com/drive/folders/1vIWNVf3HiWz6wHE7GCN33a95qu-64b0f). Cada imagen usa el nombre `AAAAMMDD_imagenN` y conserva su extensión; el número continúa después de las imágenes ya guardadas para esa fecha. La carpeta debe estar compartida con la cuenta de servicio de Google como Editor.
+3. **Compras registradas:** permite filtrar por fechas y proveedor, ver totales por proveedor, descargar CSV y editar o eliminar filas. Pulsa **Guardar cambios** para aplicar las modificaciones y sincronizarlas cuando sea posible.
+4. **Diccionario de productos:** administra los nombres estándar, unidades habituales y proveedores sugeridos. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
 
 El origen **Caja registradora** se descuenta automáticamente en el cálculo del corte de caja; **Surtido** no. La compra se conserva localmente en `data/compras_proveedores.csv` y se envía a la hoja de compras configurada. La hoja no se usa como fuente para reconstruir el historial: los cambios hechos directamente en Sheets no se importan a la aplicación. Para editar o eliminar, usa **Compras registradas**.
 
@@ -62,7 +63,7 @@ Registra cuánto hay de los mismos preparados que se capturan en Producción, ta
 
 ### Checador de entradas
 
-Guarda hora de entrada y salida por colaborador y fecha. Los valores iniciales son 8:30 a. m. y 6:00 p. m. El selector usa los colaboradores activos de **Configuración → Equipo**. Si se vuelve a guardar la misma persona y fecha, se actualiza ese registro, no se crea otro.
+Registra la hora de entrada y la hora de salida en formularios separados, por colaborador y fecha. Así puedes guardar la entrada aunque todavía no se conozca la hora de salida. Los valores iniciales sugeridos son 8:30 a. m. para entrada y 6:00 p. m. para salida; la hora del otro formulario se conserva sin cambios. El selector usa los colaboradores activos de **Configuración → Equipo**. Si se vuelve a guardar una marcación para la misma persona y fecha, se actualiza ese registro, no se crea otro. Ya no se solicita quién realizó la marcación.
 
 Los datos se sincronizan en `Checador_Entradas` del [Google Sheet de asistencia](https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing) y se respaldan localmente en `data/checador_entradas.csv`.
 
