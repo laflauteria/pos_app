@@ -5607,14 +5607,30 @@ def render_compras(empleado):
             f"evidencia_siguiente_{fecha_evidencia.isoformat()}_{evidencia_slug}"
         )
         siguiente_numero = int(st.session_state.get(siguiente_key, 1))
-        foto = st.camera_input(
-            "Captura la imagen del ticket",
-            key=(
-                f"evidencia_camera_{fecha_evidencia.isoformat()}_"
-                f"{evidencia_slug}_{siguiente_numero}"
-            ),
-            resolution="1080p",
+        origen_foto = st.radio(
+            "Origen de la foto",
+            ["Tomar con cámara", "Seleccionar del dispositivo"],
+            horizontal=True,
+            key=f"evidencia_origen_{fecha_evidencia.isoformat()}_{evidencia_slug}",
         )
+        if origen_foto == "Tomar con cámara":
+            foto = st.camera_input(
+                "Captura la imagen del ticket",
+                key=(
+                    f"evidencia_camera_{fecha_evidencia.isoformat()}_"
+                    f"{evidencia_slug}_{siguiente_numero}"
+                ),
+                resolution="1080p",
+            )
+        else:
+            foto = st.file_uploader(
+                "Selecciona la imagen del ticket",
+                type=["jpg", "jpeg", "png", "webp"],
+                key=(
+                    f"evidencia_archivo_{fecha_evidencia.isoformat()}_"
+                    f"{evidencia_slug}_{siguiente_numero}"
+                ),
+            )
         if foto is not None:
             st.image(foto, caption="Vista previa del ticket", width=400)
             if st.button(
@@ -5638,7 +5654,10 @@ def render_compras(empleado):
                 else:
                     st.error(upload_message)
         else:
-            st.info("Toma la foto desde este dispositivo; podrás revisar la imagen antes de subirla.")
+            if origen_foto == "Tomar con cámara":
+                st.info("Toma la foto desde este dispositivo; podrás revisar la imagen antes de subirla.")
+            else:
+                st.info("Selecciona una foto guardada en este dispositivo para revisarla antes de subirla.")
 
     with tab_hist:
         st.subheader("Historial de compras")
