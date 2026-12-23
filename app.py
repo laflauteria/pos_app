@@ -4384,8 +4384,10 @@ def calculate_recipe_cost(ingredient_rows, ingredient_options):
     ingredients = []
     errors = []
     for _, row in ingredient_rows.iterrows():
-        label = str(row.get("Ingrediente", "")).strip()
-        quantity = pd.to_numeric(row.get("Cantidad"), errors="coerce")
+        raw_label = row.get("Ingrediente", "")
+        label = "" if pd.isna(raw_label) else str(raw_label).strip()
+        raw_quantity = row.get("Cantidad")
+        quantity = pd.to_numeric(raw_quantity, errors="coerce")
         if not label and (pd.isna(quantity) or quantity == 0):
             continue
         if label not in ingredient_options:
@@ -7591,7 +7593,7 @@ def render_compras(empleado):
 
 def costing_default_ingredient_rows(record, ingredient_options):
     if record is None:
-        return [{"Ingrediente": "", "Cantidad": 0.0} for _ in range(5)], 0
+        return [{"Ingrediente": "", "Cantidad": 0.0}], 0
     saved_ingredients = json.loads(record.get("ingredientes_json", "[]") or "[]")
     labels_by_source = {
         (option["source_type"], option["source_name"], option["unit"]): label
@@ -7610,7 +7612,7 @@ def costing_default_ingredient_rows(record, ingredient_options):
             continue
         rows.append({"Ingrediente": label, "Cantidad": item.get("cantidad", 0.0)})
     if not rows:
-        rows = [{"Ingrediente": "", "Cantidad": 0.0} for _ in range(5)]
+        rows = [{"Ingrediente": "", "Cantidad": 0.0}]
     return rows, unavailable
 
 def render_costing_history(history, tipo, categoria, producto, key):
