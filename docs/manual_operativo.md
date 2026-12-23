@@ -21,7 +21,7 @@ Permite armar pedidos con productos activos del catálogo, seleccionar modificad
 Tiene cuatro pestañas internas:
 
 1. **Registrar compra:** captura fecha, proveedor y origen del pago. Un ticket puede contener varios productos; se agrega una fila por producto y todas comparten un identificador de ticket. Cantidad y costo total se capturan en enteros. Si el proveedor es **Otro**, se escribe su nombre solo para ese registro.
-2. **Evidencias:** selecciona la fecha de compra, toma la foto del ticket con la cámara del dispositivo, revisa la vista previa y súbela a la [carpeta de Drive de evidencias](https://drive.google.com/drive/folders/1vIWNVf3HiWz6wHE7GCN33a95qu-64b0f). Cada imagen usa el nombre `AAAAMMDD_imagenN` y conserva su extensión; el número continúa después de las imágenes ya guardadas para esa fecha. Comparte la carpeta con `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` como Editor.
+2. **Evidencias:** selecciona la fecha de compra, toma la foto del ticket con la cámara del dispositivo, revisa la vista previa y súbela a la [carpeta de Drive de evidencias](https://drive.google.com/drive/folders/1EtLLyt804IIhgxMkUTweYc5b04AQAjuG). Cada imagen usa el nombre `AAAAMMDD_imagenN` y conserva su extensión; el número continúa después de las imágenes ya guardadas para esa fecha. La carpeta debe estar dentro de una **Unidad compartida** y la cuenta `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` debe ser miembro con rol **Colaborador/Contributor**. Una carpeta en **Mi unidad** no sirve como destino para una cuenta de servicio porque no tiene cuota propia de almacenamiento.
 3. **Compras registradas:** permite filtrar por fechas y proveedor, ver totales por proveedor, descargar CSV y editar o eliminar filas. Pulsa **Guardar cambios** para aplicar las modificaciones y sincronizarlas cuando sea posible.
 4. **Diccionario de productos:** administra los nombres estándar, unidades habituales y proveedores sugeridos. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
 
@@ -63,7 +63,7 @@ Registra cuánto hay de los mismos preparados que se capturan en Producción, ta
 
 ### Checador de entradas
 
-Registra la hora de entrada y la hora de salida en formularios separados, por colaborador y fecha. Así puedes guardar la entrada aunque todavía no se conozca la hora de salida. Los valores iniciales sugeridos son 8:30 a. m. para entrada y 6:00 p. m. para salida; la hora del otro formulario se conserva sin cambios. El selector usa los colaboradores activos de **Configuración → Equipo**. Si se vuelve a guardar una marcación para la misma persona y fecha, se actualiza ese registro, no se crea otro. Ya no se solicita quién realizó la marcación.
+Registra la hora de entrada y la hora de salida en formularios separados, por colaborador y fecha. Así puedes guardar una sola marcación y completar la otra después; ambas quedan en la misma fila. Los valores iniciales sugeridos son 8:30 a. m. para entrada y 6:00 p. m. para salida. Cuando están ambas horas, la hoja muestra el total de horas trabajadas como número decimal. El selector usa los colaboradores activos de **Configuración → Equipo**. Si se vuelve a guardar una marcación para la misma persona y fecha, se actualiza ese registro, no se crea otro. Ya no se solicita quién realizó la marcación.
 
 Los datos se sincronizan en `Checador_Entradas` del [Google Sheet de asistencia](https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing) y se respaldan localmente en `data/checador_entradas.csv`.
 
@@ -80,6 +80,16 @@ Calcula el efectivo esperado y compara el resultado con el efectivo contado. Ant
 **Efectivo esperado = dinero inicial + venta total - venta con terminal - transferencias - compras de caja registradora.**
 
 Captura montos enteros. El sistema muestra si hay faltante, sobrante o si la caja cuadra, y no permite más de un corte por fecha. Los cortes se guardan en `data/cortes_caja.csv` y en `Cortes_Caja` del [Google Sheet de cortes](https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing). Si un corte queda pendiente, usa **Reintentar sincronización**. Para eliminarlo del historial y de la hoja, selecciónalo y confirma.
+
+Al guardar un corte, la aplicación también puede enviar a Telegram el resumen de ventas, pagos, compras descontadas, efectivo esperado y contado, diferencia y nota; adjunta las fotos de evidencias de compra de esa fecha si las hay. Para activarlo, agrega esto en **App settings → Secrets** de Streamlit Cloud, usando el token privado de BotFather y el chat ID del grupo:
+
+```toml
+[telegram]
+bot_token = "TOKEN_PRIVADO_DEL_BOT"
+chat_id = "-5373882755"
+```
+
+No compartas ni subas el token a Git. El historial muestra el estado de Telegram; los cortes **Pendientes** ofrecen un botón para reintentar el envío. Si se envió el resumen pero falló alguna foto, se informa como envío parcial para no duplicar el resumen al reintentar.
 
 ### Gestión de pedidos
 

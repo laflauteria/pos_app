@@ -48,7 +48,7 @@ ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KY
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
 KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
 KYTE_SALES_FOLDER_ID = "18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2"
-PURCHASE_EVIDENCE_FOLDER_ID = "1vIWNVf3HiWz6wHE7GCN33a95qu-64b0f"
+PURCHASE_EVIDENCE_FOLDER_ID = "1EtLLyt804IIhgxMkUTweYc5b04AQAjuG"
 
 ASSETS_DIR = Path("assets")
 ASSETS_DIR.mkdir(exist_ok=True)
@@ -948,6 +948,7 @@ def upload_purchase_evidence(photo, purchase_date):
 
     api_url = "https://www.googleapis.com/drive/v3/files"
     date_prefix = purchase_date.strftime("%Y%m%d")
+    drive_operation = "consultar la carpeta"
     try:
         session = AuthorizedSession(credentials)
         file_names = []
@@ -982,6 +983,7 @@ def upload_purchase_evidence(photo, purchase_date):
             "name": file_name,
             "parents": [PURCHASE_EVIDENCE_FOLDER_ID],
         }
+        drive_operation = "subir el archivo"
         upload_response = session.post(
             "https://www.googleapis.com/upload/drive/v3/files",
             params={
@@ -1001,13 +1003,210 @@ def upload_purchase_evidence(photo, purchase_date):
             return False, "Google Drive no confirmó el archivo subido."
         return True, f"Imagen guardada en Drive como {file_name}."
     except (RequestException, GoogleAuthError) as error:
+        response = getattr(error, "response", None)
+        if response is not None and response.status_code == 403:
+            if drive_operation == "subir el archivo":
+                return False, (
+                    "Google rechazó la subida. Aunque la carpeta tenga permiso Editor, "
+                    "la cuenta de servicio no tiene cuota propia para crear archivos en "
+                    "Mi unidad. Usa una Unidad compartida y añade la cuenta de servicio "
+                    "como Colaborador/Contributor, o cambia la subida para usar OAuth "
+                    "de una persona. "
+                    f"Detalle: {error}"
+                )
+            return False, (
+                "Google rechazó el acceso a la carpeta. Verifica que el ID sea correcto "
+                "y que la cuenta de servicio tenga acceso a ella. "
+                f"Detalle: {error}"
+            )
         return False, (
-            "No se pudo subir la imagen. Verifica que la carpeta exista y compártela con "
-            "pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com como Editor. "
+            f"No se pudo {drive_operation}. "
             f"Detalle: {error}"
         )
     except ValueError as error:
         return False, f"Google Drive devolvió una respuesta inválida: {error}"
+
+def load_purchase_evidence_for_telegram(purchase_date):
+    try:
+        from google.auth.transport.requests import AuthorizedSession
+        from google.auth.exceptions import GoogleAuthError
+        from google.oauth2.service_account import Credentials
+        from requests.exceptions import RequestException
+    except ImportError as error:
+        return [], f"Faltan librerías para leer las evidencias de Drive: {error}"
+
+    try:
+        credentials = load_gsheets_credentials(
+            Credentials,
+            ["https://www.googleapis.com/auth/drive"],
+        )
+    except (GoogleAuthError, OSError, ValueError) as error:
+        return [], f"No se pudieron cargar las credenciales de Drive: {error}"
+    if credentials is None:
+        return [], "No están configuradas las credenciales de Google Drive."
+
+    date_prefix = purchase_date.strftime("%Y%m%d")
+    file_pattern = re.compile(
+        rf"^{re.escape(date_prefix)}_imagen(\d+)\.(jpg|jpeg|png|webp)$",
+        flags=re.IGNORECASE,
+    )
+    api_url = "https://www.googleapis.com/drive/v3/files"
+    try:
+        session = AuthorizedSession(credentials)
+        files = []
+        page_token = None
+        while True:
+            params = {
+                "q": (
+                    f"'{PURCHASE_EVIDENCE_FOLDER_ID}' in parents "
+                    f"and name contains '{date_prefix}_imagen' and trashed = false"
+                ),
+                "fields": "nextPageToken,files(id,name,mimeType)",
+                "pageSize": 1000,
+                "supportsAllDrives": "true",
+                "includeItemsFromAllDrives": "true",
+            }
+            if page_token:
+                params["pageToken"] = page_token
+            response = session.get(api_url, params=params, timeout=30)
+            response.raise_for_status()
+            listing = response.json()
+            files.extend(
+                item for item in listing.get("files", [])
+                if file_pattern.match(str(item.get("name", "")))
+            )
+            page_token = listing.get("nextPageToken")
+            if not page_token:
+                break
+
+        files.sort(
+            key=lambda item: int(file_pattern.match(item["name"]).group(1))
+        )
+        photos = []
+        for item in files:
+            response = session.get(
+                f"{api_url}/{item['id']}",
+                params={"alt": "media", "supportsAllDrives": "true"},
+                timeout=60,
+            )
+            response.raise_for_status()
+            photos.append({
+                "name": item["name"],
+                "mime_type": item.get("mimeType", "image/jpeg"),
+                "content": response.content,
+            })
+        return photos, None
+    except (RequestException, GoogleAuthError) as error:
+        return [], f"No se pudieron recuperar las fotos de Drive: {error}"
+    except ValueError as error:
+        return [], f"Drive devolvió una respuesta inválida: {error}"
+
+def format_cash_cut_telegram_message(row):
+    def amount(column, default=0):
+        value = row.get(column, default)
+        return 0 if pd.isna(value) or value == "" else float(value)
+
+    fecha = str(row.get("fecha_corte", ""))
+    venta_total = amount("venta_total")
+    venta_terminal = amount("venta_terminal", row.get("venta_tarjeta", 0))
+    venta_transferencia = amount("venta_transferencia")
+    venta_efectivo = amount(
+        "venta_efectivo",
+        venta_total - venta_terminal - venta_transferencia,
+    )
+    diferencia = amount("sobrante_faltante")
+    if diferencia > 0:
+        resultado = f"Sobrante: {money_integer(diferencia)}"
+    elif diferencia < 0:
+        resultado = f"Faltante: {money_integer(abs(diferencia))}"
+    else:
+        resultado = "Caja cuadrada"
+
+    lines = [
+        f"CORTE DE CAJA - {fecha}",
+        f"Colaborador: {row.get('colaborador', row.get('empleado', ''))}",
+        f"Dinero inicial: {money_integer(amount('dinero_inicial'))}",
+        f"Venta total: {money_integer(venta_total)}",
+        f"  Efectivo: {money_integer(venta_efectivo)}",
+        f"  Terminal: {money_integer(venta_terminal)}",
+        f"  Transferencias: {money_integer(venta_transferencia)}",
+        f"Compras pagadas de caja: {money_integer(amount('compras_caja_registradora', amount('gastos_caja')))}",
+        f"Efectivo esperado: {money_integer(amount('efectivo_esperado'))}",
+        f"Efectivo contado: {money_integer(amount('efectivo_contado'))}",
+        resultado,
+        f"Folio: {row.get('corte_id', '')}",
+        f"Evidencias: https://drive.google.com/drive/folders/{PURCHASE_EVIDENCE_FOLDER_ID}",
+    ]
+    note = str(row.get("nota", "")).strip()
+    if note and note.lower() != "nan":
+        lines.append(f"Nota: {note[:700]}")
+    return "\n".join(lines)
+
+def send_cash_cut_to_telegram(row):
+    telegram_config = get_streamlit_secret_section("telegram")
+    if telegram_config is None:
+        return False, "Configura [telegram] en Streamlit Secrets para enviar el corte."
+    bot_token = str(telegram_config.get("bot_token", "")).strip()
+    chat_id = str(telegram_config.get("chat_id", "")).strip()
+    if not bot_token or not chat_id:
+        return False, "Completa bot_token y chat_id en la sección [telegram] de Streamlit Secrets."
+
+    try:
+        import requests
+        response = requests.post(
+            f"https://api.telegram.org/bot{bot_token}/sendMessage",
+            data={
+                "chat_id": chat_id,
+                "text": format_cash_cut_telegram_message(row),
+            },
+            timeout=30,
+        )
+        response.raise_for_status()
+        message_result = response.json()
+        if not message_result.get("ok"):
+            return False, f"Telegram rechazó el mensaje: {message_result.get('description', 'error desconocido')}."
+    except ImportError as error:
+        return False, f"Falta la librería requests para enviar a Telegram: {error}"
+    except requests.RequestException as error:
+        return False, f"No se pudo enviar el corte a Telegram: {error}"
+    except ValueError as error:
+        return False, f"Telegram devolvió una respuesta inválida: {error}"
+
+    purchase_date = pd.to_datetime(row.get("fecha_corte"), errors="coerce")
+    if pd.isna(purchase_date):
+        return True, "Resumen enviado a Telegram; no se pudieron buscar fotos por fecha inválida."
+    photos, photos_error = load_purchase_evidence_for_telegram(purchase_date.date())
+    if photos_error:
+        return True, f"Resumen enviado a Telegram, pero no se pudieron adjuntar fotos: {photos_error}"
+
+    photo_errors = []
+    for photo in photos:
+        try:
+            response = requests.post(
+                f"https://api.telegram.org/bot{bot_token}/sendPhoto",
+                data={
+                    "chat_id": chat_id,
+                    "caption": photo["name"],
+                },
+                files={
+                    "photo": (photo["name"], photo["content"], photo["mime_type"]),
+                },
+                timeout=60,
+            )
+            response.raise_for_status()
+            photo_result = response.json()
+            if not photo_result.get("ok"):
+                photo_errors.append(
+                    f"{photo['name']}: {photo_result.get('description', 'Telegram rechazó la foto')}"
+                )
+        except (requests.RequestException, ValueError) as error:
+            photo_errors.append(f"{photo['name']}: {error}")
+    if photo_errors:
+        return True, (
+            f"Resumen enviado a Telegram; {len(photos) - len(photo_errors)} de "
+            f"{len(photos)} fotos adjuntas. Errores: {'; '.join(photo_errors)}"
+        )
+    return True, f"Resumen enviado a Telegram con {len(photos)} foto(s) adjunta(s)."
 
 def build_ticket_cliente(order_id, customer_name, payment_method, order_type, cart, total, empleado):
     now = datetime.now()
@@ -1238,7 +1437,7 @@ def load_cash_cuts():
         "dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia",
         "venta_tarjeta", "venta_terminal", "gastos_caja", "compras_caja_registradora",
         "efectivo_esperado", "efectivo_contado", "sobrante_faltante", "nota",
-        "sincronizado_gsheets",
+        "sincronizado_gsheets", "telegram_estado",
     ]
     if not CASH_CUTS_FILE.exists():
         return pd.DataFrame(columns=cols)
@@ -1256,6 +1455,12 @@ def load_cash_cuts():
         df["venta_terminal"] = df["venta_tarjeta"]
     if "sincronizado_gsheets" not in legacy_columns:
         df["sincronizado_gsheets"] = "Si"
+    df["telegram_estado"] = (
+        df["telegram_estado"]
+        .fillna("No enviado")
+        .astype(str)
+        .replace("", "No enviado")
+    )
     for col in ["dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia", "venta_tarjeta",
                 "venta_terminal", "gastos_caja", "efectivo_esperado", "efectivo_contado",
                 "sobrante_faltante"]:
@@ -1270,6 +1475,7 @@ def add_cash_cut(row):
     df = load_cash_cuts()
     row = dict(row)
     row.setdefault("sincronizado_gsheets", "No")
+    row.setdefault("telegram_estado", "Pendiente")
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
     gs_ok, gs_msg = append_cash_cut_to_gsheets(row)
@@ -1277,6 +1483,40 @@ def add_cash_cut(row):
         df.loc[df["corte_id"].astype(str) == str(row["corte_id"]), "sincronizado_gsheets"] = "Si"
         df.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
     return gs_ok, gs_msg
+
+def update_cash_cut_telegram_status(corte_id, status):
+    dataframe = load_cash_cuts()
+    matching = dataframe["corte_id"].astype(str).str.strip() == str(corte_id).strip()
+    if matching.sum() != 1:
+        return False, f"No se encontró un corte único con el ID {corte_id}."
+
+    dataframe.loc[matching, "telegram_estado"] = status
+    dataframe.to_csv(CASH_CUTS_FILE, index=False, encoding="utf-8-sig")
+    worksheet, error = get_cash_cuts_worksheet()
+    if worksheet is None:
+        return False, f"Estado guardado localmente, pero no en Google Sheets: {error}"
+    try:
+        values = worksheet.get_all_values()
+        headers = [str(value).strip() for value in (values[0] if values else [])]
+        if "corte_id" not in headers or "telegram_estado" not in headers:
+            return False, "No se encontró la columna de estado de Telegram en Google Sheets."
+        id_index = headers.index("corte_id")
+        rows = [
+            row_number
+            for row_number, row in enumerate(values[1:], start=2)
+            if len(row) > id_index and str(row[id_index]).strip() == str(corte_id).strip()
+        ]
+        if len(rows) != 1:
+            return False, f"No se encontró una fila única para actualizar Telegram del corte {corte_id}."
+        status_column = column_number_to_letters(headers.index("telegram_estado") + 1)
+        worksheet.update(
+            f"{status_column}{rows[0]}",
+            [[status]],
+            value_input_option="RAW",
+        )
+        return True, "Estado de Telegram actualizado en Google Sheets."
+    except Exception as error:
+        return False, f"Telegram se actualizó localmente, pero falló el estado en Google Sheets: {error}"
 
 def delete_cash_cut(corte_id):
     df = load_cash_cuts()
@@ -1487,9 +1727,51 @@ def load_attendance():
         "registro_id",
         columns,
     )
-    if not dataframe.empty:
-        dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
-    return dataframe, error
+    return normalize_attendance_records(dataframe), error
+
+def normalize_attendance_records(dataframe):
+    columns = ATTENDANCE_SHEET_COLUMNS
+    if dataframe.empty:
+        return pd.DataFrame(columns=columns)
+
+    source = dataframe.copy()
+    for column in columns:
+        if column not in source.columns:
+            source[column] = ""
+    source["fecha"] = pd.to_datetime(source["fecha"], errors="coerce").dt.date
+    source["colaborador"] = source["colaborador"].astype("string").fillna("").str.strip()
+    source = source[
+        source["fecha"].notna()
+        & source["colaborador"].ne("")
+    ].copy()
+    source["_colaborador_key"] = source["colaborador"].str.casefold()
+
+    rows = []
+    for (attendance_date, collaborator_key), day_records in source.groupby(
+        ["fecha", "_colaborador_key"],
+        sort=False,
+    ):
+        collaborator = str(day_records.iloc[-1]["colaborador"]).strip()
+        record = {
+            "registro_id": f"{attendance_date.isoformat()}|{collaborator}",
+            "fecha": attendance_date,
+            "colaborador": collaborator,
+        }
+        for column in [
+            "hora_entrada",
+            "hora_salida",
+            "registrado_por",
+            "fecha_hora_registro",
+        ]:
+            values = day_records[column].dropna()
+            values = values[values.astype(str).str.strip() != ""]
+            record[column] = values.iloc[-1] if not values.empty else ""
+        record["horas_trabajadas"] = calculate_attendance_hours(
+            record["hora_entrada"],
+            record["hora_salida"],
+        )
+        rows.append(record)
+    return pd.DataFrame(rows, columns=columns)
 
 def column_number_to_letters(column_number):
     letters = ""
@@ -1526,6 +1808,87 @@ def upsert_records_to_worksheet(worksheet, records, key_column):
         worksheet.batch_update(updates, value_input_option="RAW")
     if additions:
         worksheet.append_rows(additions, value_input_option="RAW")
+
+def parse_attendance_sheet_date(value):
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    value = str(value).strip()
+    for date_format in (
+        "%Y-%m-%d",
+        "%Y-%m-%d %H:%M:%S",
+        "%d/%m/%Y",
+        "%m/%d/%Y",
+    ):
+        try:
+            return datetime.strptime(value, date_format).date()
+        except ValueError:
+            continue
+    return None
+
+def upsert_attendance_record_to_worksheet(worksheet, record):
+    values = worksheet.get_all_values()
+    headers = [str(value).strip() for value in (values[0] if values else [])]
+    required_headers = ["registro_id", "fecha", "colaborador"]
+    missing_headers = [header for header in required_headers if header not in headers]
+    if missing_headers:
+        raise ValueError(f"Faltan columnas en la hoja del checador: {', '.join(missing_headers)}")
+
+    date_index = headers.index("fecha")
+    collaborator_index = headers.index("colaborador")
+    id_index = headers.index("registro_id")
+    collaborator_key = str(record["colaborador"]).strip().casefold()
+    matching_rows = []
+    for row_number, row in enumerate(values[1:], start=2):
+        row_date = row[date_index] if len(row) > date_index else ""
+        row_collaborator = row[collaborator_index] if len(row) > collaborator_index else ""
+        row_id = row[id_index] if len(row) > id_index else ""
+        matches_composite_key = (
+            parse_attendance_sheet_date(row_date) == date.fromisoformat(record["fecha"])
+            and str(row_collaborator).strip().casefold() == collaborator_key
+        )
+        if matches_composite_key or str(row_id).strip() == record["registro_id"]:
+            matching_rows.append((row_number, row))
+
+    if not matching_rows:
+        worksheet.append_row(
+            [record.get(header, "") for header in headers],
+            value_input_option="RAW",
+        )
+        return
+
+    for _, existing_row in matching_rows:
+        for column in ["hora_entrada", "hora_salida", "registrado_por"]:
+            current_value = record.get(column, "")
+            column_index = headers.index(column) if column in headers else None
+            existing_value = (
+                existing_row[column_index]
+                if column_index is not None and len(existing_row) > column_index
+                else ""
+            )
+            if (pd.isna(current_value) or not str(current_value).strip()) and str(existing_value).strip():
+                record[column] = existing_value
+    record["horas_trabajadas"] = calculate_attendance_hours(
+        record.get("hora_entrada", ""),
+        record.get("hora_salida", ""),
+    )
+
+    target_row_number, target_values = matching_rows[0]
+    updated_row = list(target_values) + [""] * max(0, len(headers) - len(target_values))
+    for column_index, header in enumerate(headers):
+        if header in record:
+            updated_row[column_index] = record[header]
+    last_column = column_number_to_letters(len(headers))
+    worksheet.batch_update(
+        [{
+            "range": f"A{target_row_number}:{last_column}{target_row_number}",
+            "values": [updated_row],
+        }],
+        value_input_option="RAW",
+    )
+    for duplicate_row_number, _ in reversed(matching_rows[1:]):
+        worksheet.delete_rows(duplicate_row_number)
 
 def save_production_day(fecha_produccion, quantities, registrado_por):
     dataframe, _ = load_production()
@@ -1792,11 +2155,24 @@ def parse_time_value(value, default_value):
     except (TypeError, ValueError):
         return default_value
 
+def calculate_attendance_hours(hora_entrada, hora_salida):
+    entry = parse_time_value(hora_entrada, None)
+    exit_time = parse_time_value(hora_salida, None)
+    if entry is None or exit_time is None:
+        return ""
+    start = datetime.combine(date.today(), entry)
+    end = datetime.combine(date.today(), exit_time)
+    hours = (end - start).total_seconds() / 3600
+    if hours < 0:
+        hours += 24
+    return round(hours, 2)
+
 def save_attendance_record(fecha_value, colaborador, tipo_marcacion, hora_marcacion):
     dataframe, _ = load_attendance()
     record_id = f"{fecha_value.isoformat()}|{colaborador}"
     existing = dataframe[
-        dataframe["registro_id"].astype(str) == record_id
+        (dataframe["fecha"] == fecha_value)
+        & (dataframe["colaborador"].astype(str).str.strip().str.casefold() == colaborador.strip().casefold())
     ] if not dataframe.empty else pd.DataFrame()
     previous_record = existing.iloc[-1].to_dict() if not existing.empty else {}
     previous_record = {
@@ -1810,21 +2186,38 @@ def save_attendance_record(fecha_value, colaborador, tipo_marcacion, hora_marcac
         "colaborador": colaborador,
         "hora_entrada": previous_record.get("hora_entrada", ""),
         "hora_salida": previous_record.get("hora_salida", ""),
+        "horas_trabajadas": "",
         "registrado_por": previous_record.get("registrado_por", ""),
         "fecha_hora_registro": timestamp,
     }
     record["hora_entrada" if tipo_marcacion == "entrada" else "hora_salida"] = (
         hora_marcacion.strftime("%H:%M")
     )
+    record["horas_trabajadas"] = calculate_attendance_hours(
+        record["hora_entrada"],
+        record["hora_salida"],
+    )
     dataframe = load_local_records(ATTENDANCE_FILE, ATTENDANCE_SHEET_COLUMNS)
-    dataframe = dataframe[dataframe["registro_id"].astype(str) != record_id].copy()
+    local_dates = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+    local_collaborators = (
+        dataframe["colaborador"]
+        .astype("string")
+        .fillna("")
+        .str.strip()
+        .str.casefold()
+    )
+    duplicate_local_rows = (
+        (local_dates == fecha_value)
+        & (local_collaborators == colaborador.strip().casefold())
+    )
+    dataframe = dataframe[~duplicate_local_rows].copy()
     dataframe = pd.concat([dataframe, pd.DataFrame([record])], ignore_index=True)
     dataframe.to_csv(ATTENDANCE_FILE, index=False, encoding="utf-8-sig")
     worksheet, error = get_attendance_worksheet()
     if error:
         return False, f"Checador guardado localmente, pero no se sincronizó: {error}"
     try:
-        upsert_records_to_worksheet(worksheet, [record], "registro_id")
+        upsert_attendance_record_to_worksheet(worksheet, record)
         read_attendance_sheet_records.clear()
         label = "entrada" if tipo_marcacion == "entrada" else "salida"
         return True, f"Hora de {label} guardada y sincronizada con Google Sheets."
@@ -2280,7 +2673,7 @@ INVENTORY_SHEET_COLUMNS = [
 ]
 ATTENDANCE_SHEET_COLUMNS = [
     "registro_id", "fecha", "colaborador", "hora_entrada", "hora_salida",
-    "registrado_por", "fecha_hora_registro",
+    "horas_trabajadas", "registrado_por", "fecha_hora_registro",
 ]
 KYTE_RECIPE_SHEET_COLUMNS = [
     "producto_final", "insumo_preparado", "cantidad_por_unidad", "unidad_consumo",
@@ -2555,6 +2948,7 @@ CASH_CUTS_SHEET_COLUMNS = [
     "efectivo_contado",
     "sobrante_faltante",
     "nota",
+    "telegram_estado",
 ]
 
 def get_cash_cuts_worksheet():
@@ -3888,12 +4282,36 @@ def render_corte_caja(empleado):
             "sobrante_faltante": sobrante_faltante,
             "nota": nota_corte,
             "sincronizado_gsheets": "No",
+            "telegram_estado": "Pendiente",
         }
         gs_ok, gs_msg = add_cash_cut(row)
-        if gs_ok:
-            st.success(f"Corte guardado y sincronizado con Google Sheets. {gs_msg}")
+        telegram_ok, telegram_msg = send_cash_cut_to_telegram(row)
+        messages = [
+            f"Corte sincronizado con Google Sheets. {gs_msg}"
+            if gs_ok
+            else f"Corte guardado localmente, pero no se sincronizó con Google Sheets: {gs_msg}"
+        ]
+        status_type = "success" if gs_ok else "warning"
+        if telegram_ok:
+            telegram_partial = (
+                "pero no se pudieron adjuntar" in telegram_msg
+                or "no se pudieron buscar fotos" in telegram_msg
+                or "Errores:" in telegram_msg
+            )
+            status_saved, status_message = update_cash_cut_telegram_status(
+                corte_id,
+                "Parcial" if telegram_partial else "Enviado",
+            )
+            messages.append(f"Telegram: {telegram_msg}")
+            if not status_saved:
+                status_type = "warning"
+                messages.append(status_message)
+            if telegram_partial:
+                status_type = "warning"
         else:
-            st.warning(f"El corte se guardó localmente, pero no se sincronizó con Google Sheets: {gs_msg}")
+            status_type = "warning"
+            messages.append(f"Telegram pendiente: {telegram_msg}")
+        st.session_state["cash_cut_status"] = (status_type, "\n".join(messages))
         st.rerun()
 
     st.subheader("Cortes guardados")
@@ -3928,6 +4346,7 @@ def render_corte_caja(empleado):
             "efectivo_contado": "Efectivo contado",
             "sobrante_faltante": "Diferencia",
             "nota": "Nota",
+            "telegram_estado": "Telegram",
         }
         corte_display = cortes.sort_values("fecha_hora", ascending=False)[
             list(display_columns)
@@ -3951,6 +4370,38 @@ def render_corte_caja(empleado):
                 for column in amount_columns
             },
         )
+
+        pending_telegram = cortes[
+            cortes["telegram_estado"].astype(str).str.strip().str.casefold() == "pendiente"
+        ]
+        if not pending_telegram.empty:
+            st.subheader("Reintentar avisos de Telegram")
+            for _, pending_cut in pending_telegram.iterrows():
+                cut_id = str(pending_cut["corte_id"])
+                if st.button(
+                    f"Enviar corte del {pending_cut['fecha_corte']} a Telegram",
+                    key=f"retry_telegram_{cut_id}",
+                ):
+                    sent, message = send_cash_cut_to_telegram(pending_cut.to_dict())
+                    if sent:
+                        telegram_partial = (
+                            "pero no se pudieron adjuntar" in message
+                            or "no se pudieron buscar fotos" in message
+                            or "Errores:" in message
+                        )
+                        status_saved, status_message = update_cash_cut_telegram_status(
+                            cut_id,
+                            "Parcial" if telegram_partial else "Enviado",
+                        )
+                        status_type = "success" if status_saved else "warning"
+                        if telegram_partial:
+                            status_type = "warning"
+                        if not status_saved:
+                            message = f"{message} {status_message}"
+                    else:
+                        status_type = "error"
+                    st.session_state["cash_cut_status"] = (status_type, message)
+                    st.rerun()
 
         st.subheader("Eliminar corte")
         labels_by_id = {}

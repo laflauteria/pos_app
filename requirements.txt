@@ -4,3 +4,4 @@ httpx2
 pandas
 gspread
 google-auth
+requests
