@@ -52,6 +52,7 @@ PRODUCT_VARIANTS_FILE = DATA_DIR / "config_variantes.csv"
 PURCHASES_FILE = DATA_DIR / "compras_proveedores.csv"
 PURCHASE_CATALOG_FILE = DATA_DIR / "catalogo_insumos_compras.csv"
 PURCHASE_SUPPLIERS_FILE = DATA_DIR / "catalogo_proveedores_compras.csv"
+RECIPE_COST_HISTORY_FILE = DATA_DIR / "costeo_recetas_historial.csv"
 OWNER_FINANCE_FILE = DATA_DIR / "finanzas_propietario.csv"
 OWNER_CASH_WITHDRAWALS_FILE = DATA_DIR / "retiros_caja_fuerte.csv"
 GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
@@ -4246,6 +4247,192 @@ def load_purchases():
         df[num_col] = pd.to_numeric(df[num_col], errors="coerce").fillna(0.0)
     return df
 
+RECIPE_COST_HISTORY_COLUMNS = [
+    "costeo_id",
+    "tipo",
+    "categoria",
+    "producto",
+    "fecha_registro",
+    "rendimiento",
+    "unidad_rendimiento",
+    "costo_total",
+    "costo_unitario",
+    "ingredientes_json",
+]
+
+RECIPES_TO_COST = [
+    "Pollo preparado",
+    "Tinga",
+    "Cochinita",
+    "Papa con chorizo",
+    "Salsa suiza",
+    "Salsa verde de flautas",
+    "Birria",
+    "Salsa para enchiladas",
+    "Totopos",
+]
+
+COSTING_PRODUCT_GROUPS = {
+    "Flautas": {
+        "unit": "pieza",
+        "products": [f"Flauta de {flavor.lower()}" for flavor in SABORES_FLAUTA],
+    },
+    "Torta de chilaquiles": {
+        "unit": "pieza",
+        "products": ["Torta de chilaquiles"],
+    },
+    "Enchiladas suizas y enfrijoladas": {
+        "unit": "porción",
+        "products": ["Enchiladas suizas", "Enfrijoladas"],
+    },
+    "Birria y quesabirrias": {
+        "unit": "porción",
+        "products": ["Birria (porción)", "Quesabirria"],
+    },
+    "Aguas": {
+        "unit": "litro",
+        "products": [f"Agua de {flavor.lower()}" for flavor in SABORES_AGUA],
+    },
+    "Bolis": {
+        "unit": "pieza",
+        "products": [f"Boli de {flavor.lower()}" for flavor in SABORES_BOLIS],
+    },
+}
+
+def load_recipe_cost_history():
+    if not RECIPE_COST_HISTORY_FILE.exists():
+        return pd.DataFrame(columns=RECIPE_COST_HISTORY_COLUMNS)
+    history = pd.read_csv(RECIPE_COST_HISTORY_FILE)
+    for column in RECIPE_COST_HISTORY_COLUMNS:
+        if column not in history.columns:
+            history[column] = ""
+    history["rendimiento"] = pd.to_numeric(history["rendimiento"], errors="coerce")
+    history["costo_total"] = pd.to_numeric(history["costo_total"], errors="coerce")
+    history["costo_unitario"] = pd.to_numeric(history["costo_unitario"], errors="coerce")
+    return history[RECIPE_COST_HISTORY_COLUMNS]
+
+def latest_recipe_cost_record(history, tipo, categoria, producto):
+    matches = history[
+        history["tipo"].astype(str).eq(tipo)
+        & history["categoria"].astype(str).eq(categoria)
+        & history["producto"].astype(str).eq(producto)
+    ].copy()
+    if matches.empty:
+        return None
+    matches["_fecha_orden"] = pd.to_datetime(matches["fecha_registro"], errors="coerce")
+    return matches.sort_values("_fecha_orden").iloc[-1].drop(labels="_fecha_orden").to_dict()
+
+def latest_purchase_costs(purchases):
+    if purchases.empty:
+        return {}
+    ordered = purchases.copy()
+    ordered["_fecha_compra_orden"] = pd.to_datetime(
+        ordered["fecha_compra"].astype(str), errors="coerce"
+    )
+    if "fecha_hora_registro" in ordered.columns:
+        ordered["_hora_registro_orden"] = pd.to_datetime(
+            ordered["fecha_hora_registro"], errors="coerce"
+        )
+    else:
+        ordered["_hora_registro_orden"] = pd.NaT
+    ordered = ordered.sort_values(
+        ["_fecha_compra_orden", "_hora_registro_orden"],
+        na_position="first",
+    )
+    latest = {}
+    for _, row in ordered.iterrows():
+        name = str(row.get("producto", "")).strip()
+        unit = str(row.get("unidad_medida", "")).strip()
+        unit_cost = pd.to_numeric(row.get("costo_unitario"), errors="coerce")
+        if not name or not unit or pd.isna(unit_cost) or unit_cost <= 0:
+            continue
+        label = f"{name} — compra ({unit})"
+        latest[label] = {
+            "source_type": "compra",
+            "source_name": name,
+            "unit": unit,
+            "unit_cost": float(unit_cost),
+        }
+    return latest
+
+def costing_ingredient_options(purchases, history, include_preparations=False):
+    options = latest_purchase_costs(purchases)
+    if include_preparations:
+        preparation_records = history[
+            history["tipo"].astype(str).eq("receta")
+        ]
+        for name in RECIPES_TO_COST:
+            record = latest_recipe_cost_record(
+                preparation_records, "receta", "Preparados", name
+            )
+            if record is None:
+                continue
+            unit_cost = pd.to_numeric(record.get("costo_unitario"), errors="coerce")
+            unit = str(record.get("unidad_rendimiento", "")).strip()
+            if pd.isna(unit_cost) or unit_cost <= 0 or not unit:
+                continue
+            label = f"{name} — preparado ({unit})"
+            options[label] = {
+                "source_type": "receta",
+                "source_name": name,
+                "unit": unit,
+                "unit_cost": float(unit_cost),
+            }
+    return options
+
+def calculate_recipe_cost(ingredient_rows, ingredient_options):
+    ingredients = []
+    errors = []
+    for _, row in ingredient_rows.iterrows():
+        label = str(row.get("Ingrediente", "")).strip()
+        quantity = pd.to_numeric(row.get("Cantidad"), errors="coerce")
+        if not label and (pd.isna(quantity) or quantity == 0):
+            continue
+        if label not in ingredient_options:
+            errors.append("Selecciona un ingrediente disponible para cada renglón capturado.")
+            continue
+        if pd.isna(quantity) or quantity <= 0:
+            errors.append(f"Indica una cantidad mayor que cero para {label}.")
+            continue
+        option = ingredient_options[label]
+        line_cost = float(quantity) * option["unit_cost"]
+        ingredients.append({
+            "origen": option["source_type"],
+            "ingrediente": option["source_name"],
+            "cantidad": float(quantity),
+            "unidad": option["unit"],
+            "costo_unitario": option["unit_cost"],
+            "costo_total": line_cost,
+        })
+    if not ingredients:
+        errors.append("Añade al menos un ingrediente con cantidad.")
+    return ingredients, sum(item["costo_total"] for item in ingredients), errors
+
+def save_recipe_cost_snapshot(tipo, categoria, producto, rendimiento, unidad_rendimiento, ingredientes, costo_total):
+    if rendimiento <= 0:
+        raise ValueError("El rendimiento debe ser mayor que cero.")
+    if not ingredientes:
+        raise ValueError("Añade al menos un ingrediente.")
+    now = now_cdmx()
+    snapshot = {
+        "costeo_id": f"CST-{now.strftime('%Y%m%d%H%M%S')}-{str(uuid.uuid4())[:4].upper()}",
+        "tipo": tipo,
+        "categoria": categoria,
+        "producto": producto.strip(),
+        "fecha_registro": now.strftime("%Y-%m-%d %H:%M:%S"),
+        "rendimiento": float(rendimiento),
+        "unidad_rendimiento": unidad_rendimiento,
+        "costo_total": round(float(costo_total), 6),
+        "costo_unitario": round(float(costo_total) / float(rendimiento), 6),
+        "ingredientes_json": json.dumps(ingredientes, ensure_ascii=False),
+    }
+    history = load_recipe_cost_history()
+    history = pd.concat([history, pd.DataFrame([snapshot])], ignore_index=True)
+    history[RECIPE_COST_HISTORY_COLUMNS].to_csv(
+        RECIPE_COST_HISTORY_FILE, index=False, encoding="utf-8-sig"
+    )
+    return snapshot
+
 def load_purchase_analytics_data():
     local = load_purchases()
     try:
@@ -7402,6 +7589,276 @@ def render_compras(empleado):
 # =========================
 
 
+def costing_default_ingredient_rows(record, ingredient_options):
+    if record is None:
+        return [{"Ingrediente": "", "Cantidad": 0.0} for _ in range(5)], 0
+    saved_ingredients = json.loads(record.get("ingredientes_json", "[]") or "[]")
+    labels_by_source = {
+        (option["source_type"], option["source_name"], option["unit"]): label
+        for label, option in ingredient_options.items()
+    }
+    rows = []
+    unavailable = 0
+    for item in saved_ingredients:
+        label = labels_by_source.get((
+            item.get("origen"),
+            item.get("ingrediente"),
+            item.get("unidad"),
+        ))
+        if label is None:
+            unavailable += 1
+            continue
+        rows.append({"Ingrediente": label, "Cantidad": item.get("cantidad", 0.0)})
+    if not rows:
+        rows = [{"Ingrediente": "", "Cantidad": 0.0} for _ in range(5)]
+    return rows, unavailable
+
+def render_costing_history(history, tipo, categoria, producto, key):
+    matching = history[
+        history["tipo"].astype(str).eq(tipo)
+        & history["categoria"].astype(str).eq(categoria)
+        & history["producto"].astype(str).eq(producto)
+    ].copy()
+    if matching.empty:
+        st.info("Todavía no hay capturas históricas para este costeo.")
+        return
+    matching["fecha_registro"] = pd.to_datetime(
+        matching["fecha_registro"], errors="coerce"
+    )
+    matching = matching.sort_values("fecha_registro", ascending=False)
+    st.dataframe(
+        matching[[
+            "fecha_registro",
+            "rendimiento",
+            "unidad_rendimiento",
+            "costo_total",
+            "costo_unitario",
+        ]].rename(columns={
+            "fecha_registro": "Fecha y hora",
+            "rendimiento": "Rendimiento",
+            "unidad_rendimiento": "Unidad",
+            "costo_total": "Costo total",
+            "costo_unitario": "Costo por unidad",
+        }),
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Fecha y hora": st.column_config.DatetimeColumn("Fecha y hora", format="DD/MM/YYYY HH:mm"),
+            "Rendimiento": st.column_config.NumberColumn("Rendimiento", format="%.3f"),
+            "Costo total": st.column_config.NumberColumn("Costo total", format="$%.2f"),
+            "Costo por unidad": st.column_config.NumberColumn("Costo por unidad", format="$%.4f"),
+        },
+    )
+    ingredient_history = []
+    for _, snapshot in matching.iterrows():
+        for ingredient in json.loads(snapshot["ingredientes_json"] or "[]"):
+            ingredient_history.append({
+                "Fecha y hora": snapshot["fecha_registro"],
+                "Ingrediente": ingredient.get("ingrediente", ""),
+                "Cantidad": ingredient.get("cantidad", 0),
+                "Unidad": ingredient.get("unidad", ""),
+                "Costo unitario": ingredient.get("costo_unitario", 0),
+                "Costo ingrediente": ingredient.get("costo_total", 0),
+            })
+    if ingredient_history:
+        with st.expander("Ver ingredientes y costos de cada captura"):
+            st.dataframe(
+                pd.DataFrame(ingredient_history),
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Cantidad": st.column_config.NumberColumn("Cantidad", format="%.4f"),
+                    "Costo unitario": st.column_config.NumberColumn("Costo unitario", format="$%.4f"),
+                    "Costo ingrediente": st.column_config.NumberColumn("Costo ingrediente", format="$%.2f"),
+                },
+            )
+
+def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_options, history, key):
+    record = latest_recipe_cost_record(history, tipo, categoria, producto)
+    rows, unavailable = costing_default_ingredient_rows(record, ingredient_options)
+    if unavailable:
+        st.warning(
+            f"{unavailable} ingrediente(s) de la última captura ya no están disponibles "
+            "en las compras o preparaciones actuales; vuelve a seleccionarlos."
+        )
+    if not ingredient_options:
+        st.info(
+            "Registra compras de insumos primero. Para productos finales, guarda también "
+            "al menos un costeo de receta para poder usar preparados como ingredientes."
+        )
+    if ingredient_options:
+        st.caption(
+            "El costo usa la compra más reciente registrada. La cantidad de cada ingrediente "
+            "se captura en la unidad indicada; no se convierten unidades automáticamente."
+        )
+    yield_default = 1.0
+    unit_default_value = unidad_default
+    if record is not None:
+        stored_yield = pd.to_numeric(record.get("rendimiento"), errors="coerce")
+        if not pd.isna(stored_yield) and stored_yield > 0:
+            yield_default = float(stored_yield)
+        stored_unit = str(record.get("unidad_rendimiento", "")).strip()
+        if stored_unit:
+            unit_default_value = stored_unit
+    yield_col, unit_col = st.columns([1, 1])
+    with yield_col:
+        rendimiento = st.number_input(
+            "Rendimiento del producto final",
+            min_value=0.001,
+            value=yield_default,
+            step=0.1,
+            format="%.3f",
+            key=f"costeo_rendimiento_{key}",
+            help="En recetas, captura el peso o volumen que obtuviste. En productos finales, las piezas o porciones elaboradas.",
+        )
+    allowed_units = ["kg", "litro", "pieza", "porción"]
+    if unit_default_value not in allowed_units:
+        allowed_units.append(unit_default_value)
+    with unit_col:
+        unidad_rendimiento = st.selectbox(
+            "Unidad del rendimiento",
+            allowed_units,
+            index=allowed_units.index(unit_default_value),
+            key=f"costeo_unidad_{key}",
+        )
+
+    ingredient_labels = [""] + list(ingredient_options)
+    ingredient_df = st.data_editor(
+        pd.DataFrame(rows),
+        width="stretch",
+        hide_index=True,
+        num_rows="dynamic",
+        key=f"costeo_ingredientes_{key}",
+        column_config={
+            "Ingrediente": st.column_config.SelectboxColumn(
+                "Ingrediente",
+                options=ingredient_labels,
+                required=False,
+            ),
+            "Cantidad": st.column_config.NumberColumn(
+                "Cantidad",
+                min_value=0.0,
+                step=0.1,
+                format="%.4f",
+                required=False,
+            ),
+        },
+    )
+    ingredients, total_cost, errors = calculate_recipe_cost(
+        ingredient_df, ingredient_options
+    )
+    if ingredients and not errors:
+        result_col1, result_col2 = st.columns(2)
+        result_col1.metric("Costo total del lote", money(total_cost))
+        result_col2.metric(
+            f"Costo por {unidad_rendimiento}",
+            money(total_cost / rendimiento),
+        )
+    if st.button(
+        "Guardar costeo e histórico",
+        type="primary",
+        key=f"costeo_guardar_{key}",
+        disabled=not ingredient_options,
+    ):
+        if errors:
+            for error in dict.fromkeys(errors):
+                st.warning(error)
+        elif rendimiento <= 0:
+            st.warning("El rendimiento debe ser mayor que cero.")
+        else:
+            save_recipe_cost_snapshot(
+                tipo,
+                categoria,
+                producto,
+                rendimiento,
+                unidad_rendimiento,
+                ingredients,
+                total_cost,
+            )
+            st.success("Costeo guardado en el histórico.")
+            st.rerun()
+    st.subheader("Histórico de costos y formulación")
+    render_costing_history(history, tipo, categoria, producto, key)
+
+def render_costeo_recetas():
+    st.subheader("Costeo de recetas")
+    st.caption(
+        "Registra las cantidades usadas y el peso final obtenido para calcular el costo por kg, "
+        "litro, pieza o porción. Los nombres base se pueden costear varias veces."
+    )
+    purchases = load_purchases()
+    history = load_recipe_cost_history()
+    ingredient_options = costing_ingredient_options(purchases, history)
+    recipe = st.selectbox(
+        "Guiso o preparado",
+        RECIPES_TO_COST,
+        key="costeo_receta_seleccionada",
+    )
+    render_costing_editor(
+        "receta",
+        "Preparados",
+        recipe,
+        "kg",
+        ingredient_options,
+        history,
+        f"receta_{slug(recipe)}",
+    )
+
+def render_costeo_productos_finales():
+    st.subheader("Costeo de productos finales")
+    st.caption(
+        "Selecciona ingredientes comprados o preparados ya costeados. Puedes agregar variantes "
+        "con el nombre que usan en el menú; los rendimientos se expresan en piezas, porciones o litros."
+    )
+    purchases = load_purchases()
+    history = load_recipe_cost_history()
+    ingredient_options = costing_ingredient_options(
+        purchases, history, include_preparations=True
+    )
+    for index, (category, config) in enumerate(COSTING_PRODUCT_GROUPS.items()):
+        with st.expander(category, expanded=index == 0):
+            existing_names = history.loc[
+                history["tipo"].astype(str).eq("producto_final")
+                & history["categoria"].astype(str).eq(category),
+                "producto",
+            ].dropna().astype(str).tolist()
+            names = list(dict.fromkeys(config["products"] + existing_names))
+            add_custom_option = "Agregar otro producto..."
+            selected = st.selectbox(
+                "Producto",
+                names + [add_custom_option],
+                key=f"costeo_producto_seleccion_{slug(category)}",
+            )
+            product = selected
+            if selected == add_custom_option:
+                product = st.text_input(
+                    "Nombre del producto",
+                    key=f"costeo_producto_nuevo_{slug(category)}",
+                ).strip()
+            if not product:
+                st.info("Escribe el nombre del producto para capturar su costo.")
+                continue
+            render_costing_editor(
+                "producto_final",
+                category,
+                product,
+                config["unit"],
+                ingredient_options,
+                history,
+                f"final_{slug(category)}_{slug(product)}",
+            )
+
+def render_costeo():
+    st.markdown('<div class="section-title">Costeo de recetas y productos</div>', unsafe_allow_html=True)
+    tab_recetas, tab_productos = st.tabs([
+        "Costeo de recetas",
+        "Costeo de productos finales",
+    ])
+    with tab_recetas:
+        render_costeo_recetas()
+    with tab_productos:
+        render_costeo_productos_finales()
+
 @st.dialog("Nuevo producto")
 def open_new_product_dialog():
     st.subheader("Agregar producto")
@@ -7857,6 +8314,7 @@ page = st.sidebar.radio(
     [
         "Checador de entradas",
         "Compras",
+        "Costeo",
         "Producción",
         "Inventario",
         "Corte de caja",
@@ -7878,6 +8336,8 @@ if page == "Ventas / POS":
     render_pos(empleado)
 elif page == "Compras":
     render_compras(empleado)
+elif page == "Costeo":
+    render_costeo()
 elif page == "Analytics":
     render_analytics()
 elif page == "Producción":

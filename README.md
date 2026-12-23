@@ -55,6 +55,10 @@ La sección **Mermas** registra merma, sobrante o faltante de los productos del 
 
 La sección **Inventario** registra la cantidad de cada preparado al inicio y al final del día. Guarda una fila por fecha en una pestaña `Inventario` del mismo Google Sheet de Producción, permite editar cantidades o eliminar el día, y sincroniza los cambios con Google Sheets.
 
+## Costeo de recetas y productos finales
+
+La sección **Costeo** incluye las subpestañas **Costeo de recetas** (pollo preparado, tinga, cochinita, papa con chorizo, salsas, birria y totopos) y **Costeo de productos finales** (flautas, torta de chilaquiles, enchiladas suizas, enfrijoladas, birria/quesabirrias, aguas y bolis). Los ingredientes comprados usan el costo unitario de la compra más reciente; los productos finales también pueden usar preparados previamente costeados. Cada guardado conserva rendimiento, cantidades e importes como una nueva captura histórica en `data/costeo_recetas_historial.csv`. No se realizan conversiones automáticas entre unidades.
+
 ## Analytics y producción sugerida de Kyte
 
 Analytics y Producción sugerida leen el único archivo `.csv` de la [carpeta de exportaciones de Kyte](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link); el contenido se actualiza desde Drive cada cinco minutos. Comparte la carpeta con `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` como Lector y habilita Google Drive API en el proyecto de Google Cloud de la cuenta de servicio. La cuenta también debe tener permiso Editor en el spreadsheet de Producción.

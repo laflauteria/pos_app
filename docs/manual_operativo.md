@@ -35,6 +35,15 @@ Al añadir la columna `turno` a la hoja de compras, la aplicación asignará **M
 
 El origen **Caja registradora** se descuenta automáticamente en el cálculo del corte de caja; **Surtido** no. La compra se conserva localmente en `data/compras_proveedores.csv` y se envía a la hoja de compras configurada. La hoja no se usa como fuente para reconstruir el historial: los cambios hechos directamente en Sheets no se importan a la aplicación. Para editar o eliminar, usa **Compras registradas**.
 
+### Costeo
+
+La sección **Costeo** tiene las pestañas **Costeo de recetas** y **Costeo de productos finales**.
+
+- En **Costeo de recetas**, selecciona Pollo preparado, Tinga, Cochinita, Papa con chorizo, Salsa suiza, Salsa verde de flautas, Birria, Salsa para enchiladas o Totopos. Añade cada ingrediente desde las compras registradas y captura su cantidad en la unidad que muestra el selector. Indica el rendimiento final obtenido (por ejemplo, kg de pollo ya preparado); la aplicación calcula el costo total del lote y el costo por unidad de rendimiento.
+- En **Costeo de productos finales**, los grupos son Flautas, Torta de chilaquiles, Enchiladas suizas y enfrijoladas, Birria y quesabirrias, Aguas y Bolis. Puedes elegir un producto sugerido o agregar otro nombre. Como ingredientes puedes usar compras registradas y recetas que ya tengan un costeo guardado. Indica cuántas piezas, porciones o litros rindió la preparación.
+- El costo de un ingrediente comprado usa el costo unitario de la compra más reciente de ese producto y unidad. No se convierten unidades automáticamente: selecciona la unidad de compra correcta y captura cantidades compatibles. Los preparados usan el costo por kg, litro, pieza o porción del último costeo guardado.
+- **Guardar costeo e histórico** crea una captura nueva sin sobrescribir las anteriores. El historial muestra rendimiento, costo total, costo por unidad e ingredientes con sus cantidades y costos de esa fecha. Los registros se guardan localmente en `data/costeo_recetas_historial.csv`; en un despliegue cuya carpeta local sea temporal, descarga o respalda los datos por separado.
+
 ### Analytics
 
 **Para qué sirve:** analizar los datos de ventas exportados desde Kyte y compararlos con recetas y producción registrada. No es un reporte de ventas del POS de esta aplicación.
