@@ -25,7 +25,9 @@ Tiene cuatro pestañas internas:
 1. **Registrar compra:** captura fecha, turno, proveedor y origen del pago. Un ticket puede contener varios productos; se agrega una fila por producto y todas comparten un identificador de ticket. Cantidad y costo total se capturan en enteros. Si el proveedor es **Otro**, se escribe su nombre solo para ese registro.
 2. **Evidencias:** selecciona la fecha y turno de la compra, toma la foto del ticket con la cámara del dispositivo, revisa la vista previa y súbela a la [carpeta de Drive de evidencias](https://drive.google.com/drive/folders/1EtLLyt804IIhgxMkUTweYc5b04AQAjuG). Los nombres son `AAAAMMDD_primerturno_imagenN` o `AAAAMMDD_segundoturno_imagenN`; las imágenes antiguas con nombre `AAAAMMDD_imagenN` se consideran del primer turno. La carpeta debe estar dentro de una **Unidad compartida** y la cuenta `pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com` debe ser miembro de la unidad con rol **Colaborador/Contributor**. Una carpeta en **Mi unidad** no sirve como destino para una cuenta de servicio porque no tiene cuota propia de almacenamiento.
 3. **Compras registradas:** permite filtrar por fechas y proveedor, ver totales por proveedor, descargar CSV y editar o eliminar filas. Pulsa **Guardar cambios** para aplicar las modificaciones y sincronizarlas cuando sea posible.
-4. **Diccionario de productos:** administra los nombres estándar, unidades habituales y proveedores sugeridos. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
+4. **Diccionario de productos:** administra los nombres estándar, categorías, unidades habituales y proveedores sugeridos. Las categorías disponibles son producto final, empleados, empaques, mantenimiento, operación, limpieza y utensilio. En el mismo espacio está el **Diccionario de proveedores**; desactivar un proveedor lo oculta del selector sin borrarlo del historial.
+
+Al guardar el diccionario, la app actualiza categorías de compras históricas locales y filas correspondientes de Google Sheets. Si Sheets no está disponible, la app avisa y conserva las categorías locales.
 
 Si la pestaña **Evidencias** o Telegram muestran un error 403, verifica que el enlace abra una carpeta ubicada realmente dentro de **Unidades compartidas** (no un acceso directo a una carpeta de Mi unidad), que la cuenta de servicio aparezca en **Administrar miembros** de esa unidad como **Colaborador/Contributor**, y que **Google Drive API** esté habilitada en el proyecto de Google Cloud asociado a `gcp_service_account.project_id` en Streamlit Secrets. Después de corregir permisos, vuelve a intentar la subida desde la pestaña Evidencias.
 
@@ -37,10 +39,12 @@ El origen **Caja registradora** se descuenta automáticamente en el cálculo del
 
 Muestra el análisis del CSV exportado desde Kyte: tickets, productos vendidos, ventas por día, componentes incluidos en combos y consumo estimado de preparados según las recetas.
 
-- Usa el archivo `.csv` de la [carpeta de exportaciones de Kyte](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link). Debe haber exactamente un CSV legible y contener fecha e `Items Description`.
+- Carga un CSV con **Cargar archivo CSV de ventas de Kyte**; se usa durante esa sesión y no se guarda. Sin carga manual, Analytics usa el único `Sales_*.csv` local en `data/` o, si no hay ninguno, el CSV de la [carpeta de exportaciones de Kyte](https://drive.google.com/drive/folders/18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2?usp=drive_link). Debe incluir fecha, `Items Description` y, para calcular ventas en pesos, `Total`.
 - La app consulta la carpeta cada cinco minutos; después de exportar un CSV nuevo, puede tardar ese tiempo en reflejar los datos.
 - Los datos de ventas vienen de Kyte, no de la pestaña **Ventas / POS**.
-- El periodo puede ser de 7 días, 30 días o un rango manual. Los productos o combos que no se puedan interpretar se muestran para revisión.
+- Los gastos combinan el respaldo local con la hoja de compras configurada; los registros con el mismo `compra_id` se cuentan una sola vez. Si Sheets no está disponible, Analytics advierte y continúa con los datos locales.
+- Los combos se desglosan como dos flautas y una bebida. Por ejemplo, `1xCombo (BKP) - Cochinita - Tinga.` cuenta una de cochinita, una de tinga y un agua.
+- Elige **Últimos 7 días**, **Últimos 30 días** o **Fechas específicas**. La vista incluye ventas y gastos de Compras por día y, si el periodo cubre una semana o más, también por semana (inicio lunes); incluye ventas por método de pago, gastos por categoría y producto, ventas por producto y consumo estimado de preparados.
 - El editor de recetas permite completar gramajes y unidades. El cálculo depende de que esas recetas sean correctas; los productos sin receta o con unidades incompatibles se advierten y no reciben una estimación inventada.
 - Las recetas se guardan en `Catalogo_Gramajes` del Google Sheet de Producción, con respaldo local en `data/catalogo_gramajes_kyte.csv`.
 

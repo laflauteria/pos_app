@@ -686,7 +686,10 @@ def normalize_kyte_text(value):
     return re.sub(r"\s+", " ", normalized).strip().lower()
 
 def identify_kyte_column(columns, candidates):
-    normalized = {normalize_kyte_text(column).replace("_", " "): column for column in columns}
+    normalized = {
+        normalize_kyte_text(column).replace("_", " ").replace("/", " "): column
+        for column in columns
+    }
     for candidate in candidates:
         if candidate in normalized:
             return normalized[candidate]
@@ -804,9 +807,30 @@ def parse_kyte_csv_bytes(csv_bytes):
 
     ticket_column = identify_kyte_column(
         dataframe.columns,
-        ["ticket id", "ticket number", "order id", "order number", "receipt", "folio", "id"],
+        ["ticket id", "ticket number", "order id", "order number", "receipt", "folio", "number", "id"],
     )
-    parsed_dates = pd.to_datetime(dataframe[date_column], errors="coerce", dayfirst=True)
+    total_column = identify_kyte_column(
+        dataframe.columns,
+        ["total", "total amount", "grand total", "sale total", "importe total"],
+    )
+    payment_column = identify_kyte_column(
+        dataframe.columns,
+        ["payment method", "payment", "forma de pago", "metodo de pago"],
+    )
+    status_column = identify_kyte_column(dataframe.columns, ["status", "estado"])
+    parsed_dates = pd.to_datetime(
+        dataframe[date_column],
+        format="%m/%d/%Y %I:%M %p",
+        errors="coerce",
+    )
+    missing_dates = parsed_dates.isna()
+    if missing_dates.any():
+        fallback_dates = pd.to_datetime(
+            dataframe.loc[missing_dates, date_column],
+            errors="coerce",
+            dayfirst=False,
+        )
+        parsed_dates.loc[missing_dates] = fallback_dates
     item_pattern = re.compile(
         r"(?:^|,\s*)(\d+)\s*[x×]\s*(.*?)(?=,\s*\d+\s*[x×]\s*|$)",
         flags=re.IGNORECASE | re.DOTALL,
@@ -820,10 +844,27 @@ def parse_kyte_csv_bytes(csv_bytes):
         if pd.isna(sale_date):
             parse_errors.append(f"Fila {row_index + 2}: no se reconoció la fecha.")
             continue
+        status = (
+            str(row[status_column]).strip()
+            if status_column and pd.notna(row[status_column])
+            else ""
+        )
+        if any(term in normalize_kyte_text(status) for term in ("cancel", "refund", "void", "anulad")):
+            continue
         ticket_id = (
             str(row[ticket_column]).strip()
             if ticket_column and pd.notna(row[ticket_column])
             else f"Fila {row_index + 2}"
+        )
+        raw_total = row[total_column] if total_column else None
+        try:
+            ticket_total = float(str(raw_total).replace("$", "").replace(",", "")) if pd.notna(raw_total) else float("nan")
+        except (TypeError, ValueError):
+            ticket_total = float("nan")
+        payment_method = (
+            str(row[payment_column]).strip()
+            if payment_column and pd.notna(row[payment_column])
+            else "Sin clasificar"
         )
         raw_description = row[items_column]
         description = "" if pd.isna(raw_description) else str(raw_description).strip()
@@ -844,6 +885,9 @@ def parse_kyte_csv_bytes(csv_bytes):
                 "sabor": flavor,
                 "cantidad": quantity,
                 "descripcion_original": item_description,
+                "venta_total": ticket_total,
+                "metodo_pago": payment_method,
+                "estado": status,
             })
 
             if category == "Combos":
@@ -3178,6 +3222,32 @@ DEFAULT_PURCHASE_CATALOG = [
     {"producto": "Jabon trastes", "unidad_default": "litro", "proveedor_sugerido": "3B", "activo": True},
 ]
 
+CATEGORIAS_COMPRAS = [
+    "producto final",
+    "empleados",
+    "empaques",
+    "mantenimiento",
+    "operación",
+    "limpieza",
+    "utensilio",
+]
+
+def infer_purchase_category(product):
+    normalized = normalize_kyte_text(product)
+    if "sueldo" in normalized or "nomina" in normalized or "empleado" in normalized:
+        return "empleados"
+    if any(term in normalized for term in ("servilleta", "vaso", "charola", "bolsa", "aluminio", "film", "empaque")):
+        return "empaques"
+    if any(term in normalized for term in ("cloro", "limpiador", "jabon", "detergente", "limpieza")):
+        return "limpieza"
+    if any(term in normalized for term in ("utensilio", "olla", "sarten", "cuchillo", "cuchara", "espatula")):
+        return "utensilio"
+    if any(term in normalized for term in ("mantenimiento", "reparacion", "gasolina", "refaccion", "servicio electrico")):
+        return "mantenimiento"
+    if any(term in normalized for term in ("electricidad", "luz", "internet", "telefono", "renta", "agua potable", "gas estacionario")):
+        return "operación"
+    return "producto final"
+
 PURCHASE_COLUMNS = [
     "compra_id",
     "ticket_id",
@@ -3188,6 +3258,7 @@ PURCHASE_COLUMNS = [
     "proveedor_detalle",
     "forma_pago",
     "producto",
+    "categoria",
     "unidad_medida",
     "cantidad",
     "precio_total",
@@ -3199,30 +3270,41 @@ PURCHASE_COLUMNS = [
 ]
 
 def load_purchase_catalog(include_inactive=False):
-    cols = ["producto", "unidad_default", "proveedor_sugerido", "activo"]
+    cols = ["producto", "categoria", "unidad_default", "proveedor_sugerido", "activo"]
     if not PURCHASE_CATALOG_FILE.exists():
         df = pd.DataFrame(DEFAULT_PURCHASE_CATALOG)
+        df["categoria"] = df["producto"].apply(infer_purchase_category)
         df.to_csv(PURCHASE_CATALOG_FILE, index=False, encoding="utf-8-sig")
+        category_column_missing = False
     else:
         df = pd.read_csv(PURCHASE_CATALOG_FILE)
+        category_column_missing = "categoria" not in df.columns
         for c in cols:
             if c not in df.columns:
                 df[c] = True if c == "activo" else ""
         df["activo"] = df["activo"].apply(normalize_bool)
         df["producto"] = df["producto"].astype(str).str.strip()
+        df["categoria"] = df.apply(
+            lambda row: str(row["categoria"]).strip()
+            if str(row["categoria"]).strip() in CATEGORIAS_COMPRAS
+            else infer_purchase_category(row["producto"]),
+            axis=1,
+        )
         df = df[df["producto"] != ""].drop_duplicates(subset=["producto"], keep="first")
     salary_item = df["producto"].str.casefold() == "sueldos"
     catalog_changed = (
-        not salary_item.any()
+        category_column_missing
+        or not salary_item.any()
         or not df.loc[salary_item, "activo"].apply(normalize_bool).all()
     )
     if salary_item.any():
-        df.loc[salary_item, ["unidad_default", "proveedor_sugerido", "activo"]] = [
-            "pago", "Sueldos", True,
+        df.loc[salary_item, ["categoria", "unidad_default", "proveedor_sugerido", "activo"]] = [
+            "empleados", "pago", "Sueldos", True,
         ]
     else:
         df = pd.concat([df, pd.DataFrame([{
             "producto": "Sueldos",
+            "categoria": "empleados",
             "unidad_default": "pago",
             "proveedor_sugerido": "Sueldos",
             "activo": True,
@@ -3234,15 +3316,38 @@ def load_purchase_catalog(include_inactive=False):
     return df.sort_values("producto", key=lambda s: s.str.lower()).reset_index(drop=True)
 
 def save_purchase_catalog(df):
-    cols = ["producto", "unidad_default", "proveedor_sugerido", "activo"]
+    cols = ["producto", "categoria", "unidad_default", "proveedor_sugerido", "activo"]
     clean = df.copy()
     for c in cols:
         if c not in clean.columns:
-            clean[c] = True if c == "activo" else ""
+            clean[c] = (
+                clean["producto"].apply(infer_purchase_category)
+                if c == "categoria" and "producto" in clean.columns
+                else True if c == "activo" else ""
+            )
     clean["producto"] = clean["producto"].astype(str).str.strip()
     clean = clean[clean["producto"] != ""].drop_duplicates(subset=["producto"], keep="first")
+    clean["categoria"] = clean.apply(
+        lambda row: str(row["categoria"]).strip()
+        if str(row["categoria"]).strip() in CATEGORIAS_COMPRAS
+        else infer_purchase_category(row["producto"]),
+        axis=1,
+    )
     clean["activo"] = clean["activo"].apply(normalize_bool)
     clean[cols].to_csv(PURCHASE_CATALOG_FILE, index=False, encoding="utf-8-sig")
+
+def purchase_category_map():
+    catalog = load_purchase_catalog(include_inactive=True)
+    return {
+        str(row["producto"]).strip().casefold(): str(row["categoria"]).strip()
+        for _, row in catalog.iterrows()
+    }
+
+def purchase_category_for_product(product):
+    return purchase_category_map().get(
+        str(product).strip().casefold(),
+        infer_purchase_category(product),
+    )
 
 def add_item_to_purchase_catalog(producto, unidad_default="kg", proveedor_sugerido="Otro"):
     producto_clean = str(producto).strip()
@@ -3252,11 +3357,14 @@ def add_item_to_purchase_catalog(producto, unidad_default="kg", proveedor_sugeri
     exists_mask = df["producto"].str.lower() == producto_clean.lower()
     if exists_mask.any():
         df.loc[exists_mask, "activo"] = True
+        if not str(df.loc[exists_mask, "categoria"].iloc[0]).strip():
+            df.loc[exists_mask, "categoria"] = infer_purchase_category(producto_clean)
         if unidad_default:
             df.loc[exists_mask, "unidad_default"] = unidad_default
     else:
         new_row = pd.DataFrame([{
             "producto": producto_clean,
+            "categoria": infer_purchase_category(producto_clean),
             "unidad_default": unidad_default or "kg",
             "proveedor_sugerido": proveedor_sugerido or "Otro",
             "activo": True,
@@ -3966,6 +4074,65 @@ def update_purchase_in_gsheets(compra_id, updates):
     except Exception as e:
         return False, f"Error actualizando la compra en Google Sheets: {e}"
 
+def sync_purchase_categories_to_sheet(category_by_product):
+    worksheet, error = get_gsheets_worksheet()
+    if worksheet is None:
+        return False, 0, error
+    try:
+        headers = [str(column).strip() for column in worksheet.row_values(1)]
+        if "producto" not in headers or "categoria" not in headers:
+            return False, 0, "La hoja debe contener las columnas producto y categoria."
+        rows = worksheet.get_all_values()
+        from gspread.utils import rowcol_to_a1
+        product_column = headers.index("producto")
+        category_column = headers.index("categoria")
+        updates = []
+        for row_number, row in enumerate(rows[1:], start=2):
+            product = row[product_column].strip() if len(row) > product_column else ""
+            category = category_by_product.get(product.casefold())
+            current_category = row[category_column].strip() if len(row) > category_column else ""
+            if category and current_category != category:
+                updates.append({
+                    "range": rowcol_to_a1(row_number, category_column + 1),
+                    "values": [[category]],
+                })
+        if updates:
+            worksheet.batch_update(updates, value_input_option="RAW")
+        return True, len(updates), None
+    except Exception as error:
+        return False, 0, f"Error actualizando categorías en Google Sheets: {error}"
+
+def update_purchase_category_history():
+    catalog = load_purchase_catalog(include_inactive=True)
+    category_by_product = {
+        str(row["producto"]).strip().casefold(): str(row["categoria"]).strip()
+        for _, row in catalog.iterrows()
+    }
+    original_categories = {}
+    if PURCHASES_FILE.exists():
+        original_purchases = pd.read_csv(PURCHASES_FILE)
+        if "compra_id" in original_purchases.columns and "categoria" in original_purchases.columns:
+            original_categories = dict(zip(
+                original_purchases["compra_id"].fillna("").astype(str).str.strip(),
+                original_purchases["categoria"].fillna("").astype(str).str.strip(),
+            ))
+    purchases = load_purchases()
+    local_updates = 0
+    for index, row in purchases.iterrows():
+        category = category_by_product.get(str(row["producto"]).strip().casefold())
+        if category:
+            stored_category = original_categories.get(str(row["compra_id"]).strip(), "")
+            if stored_category != category:
+                local_updates += 1
+            if str(row["categoria"]).strip() != category:
+                purchases.at[index, "categoria"] = category
+    if local_updates:
+        purchases.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    sheet_ok, sheet_updates, sheet_error = sync_purchase_categories_to_sheet(
+        category_by_product
+    )
+    return local_updates, sheet_ok, sheet_updates, sheet_error
+
 def sync_pending_purchases_to_gsheets():
     df = load_purchases()
     if df.empty:
@@ -4004,17 +4171,76 @@ def load_purchases():
         df["colaborador"] = collaborator_values.where(collaborator_values != "", legacy_values)
     if "empleado" in df.columns:
         df = df.drop(columns=["empleado"])
+    missing_columns = [column for column in PURCHASE_COLUMNS if column not in df.columns]
     for col in PURCHASE_COLUMNS:
         if col not in df.columns:
             df[col] = ""
+    df["categoria"] = df["categoria"].astype("object").fillna("").astype(str)
+    category_by_product = purchase_category_map()
+    blank_categories = df["categoria"].isna() | df["categoria"].astype(str).str.strip().eq("")
+    inferred_categories = df["producto"].astype(str).str.strip().str.casefold().map(
+        category_by_product
+    )
+    df.loc[blank_categories, "categoria"] = inferred_categories[blank_categories]
+    df.loc[blank_categories & df["categoria"].isna(), "categoria"] = df.loc[
+        blank_categories & df["categoria"].isna(), "producto"
+    ].apply(infer_purchase_category)
     blank_turnos = df["turno"].isna() | df["turno"].astype(str).str.strip().eq("")
     df["turno"] = df["turno"].apply(normalize_shift)
-    if legacy_turno_column or blank_turnos.any():
+    if missing_columns or legacy_turno_column or blank_turnos.any() or blank_categories.any():
         df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
     df["fecha_compra"] = pd.to_datetime(df["fecha_compra"], errors="coerce").dt.date
     for num_col in ["cantidad", "precio_total", "costo_unitario"]:
         df[num_col] = pd.to_numeric(df[num_col], errors="coerce").fillna(0.0)
     return df
+
+def load_purchase_analytics_data():
+    local = load_purchases()
+    try:
+        config = load_gsheets_config()
+    except ValueError as error:
+        return local, f"No se pudo leer la configuración de Google Sheets: {error}"
+    if not config.get("enabled") or not str(config.get("sheet_id_or_url", "")).strip():
+        return local, None
+
+    worksheet, error = get_gsheets_worksheet()
+    if worksheet is None:
+        return local, error
+    try:
+        sheet = pd.DataFrame(worksheet.get_all_records())
+    except Exception as error:
+        return local, f"No se pudieron leer las compras de Google Sheets: {error}"
+    if sheet.empty:
+        return local, None
+    for column in PURCHASE_COLUMNS:
+        if column not in sheet.columns:
+            sheet[column] = ""
+    sheet["compra_id"] = sheet["compra_id"].fillna("").astype(str).str.strip()
+    local_ids = set(local["compra_id"].fillna("").astype(str).str.strip())
+    sheet = sheet[
+        sheet["compra_id"].eq("") | ~sheet["compra_id"].isin(local_ids)
+    ].copy()
+    category_by_product = purchase_category_map()
+    sheet["categoria"] = sheet["categoria"].astype("object").fillna("").astype(str)
+    blank_categories = sheet["categoria"].str.strip().eq("")
+    sheet.loc[blank_categories, "categoria"] = sheet.loc[
+        blank_categories, "producto"
+    ].astype(str).str.strip().str.casefold().map(category_by_product)
+    missing_categories = sheet["categoria"].isna() | sheet["categoria"].str.strip().eq("")
+    sheet.loc[missing_categories, "categoria"] = sheet.loc[
+        missing_categories, "producto"
+    ].apply(infer_purchase_category)
+    combined = pd.concat([local, sheet], ignore_index=True, sort=False)
+    combined["fecha_compra"] = pd.to_datetime(
+        combined["fecha_compra"], errors="coerce"
+    ).dt.date
+    combined["precio_total"] = pd.to_numeric(
+        combined["precio_total"].astype(str)
+        .str.replace("$", "", regex=False)
+        .str.replace(",", "", regex=False),
+        errors="coerce",
+    ).fillna(0)
+    return combined, None
 
 def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, producto, unidad_medida, cantidad, precio_total, colaborador, nota="", ticket_id="", turno=FIRST_SHIFT):
     df = load_purchases()
@@ -4041,6 +4267,7 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, product
         "proveedor_detalle": proveedor_detalle.strip() if proveedor == "Otro" else proveedor,
         "forma_pago": forma_pago,
         "producto": producto.strip(),
+        "categoria": purchase_category_for_product(producto),
         "unidad_medida": unidad_medida.strip(),
         "cantidad": cantidad_f,
         "precio_total": precio_total_f,
@@ -4112,6 +4339,7 @@ def update_purchase(compra_id, updates):
     current["cantidad"] = cantidad
     current["precio_total"] = precio_total
     current["costo_unitario"] = round(precio_total / cantidad, 4)
+    current["categoria"] = purchase_category_for_product(current["producto"])
     if isinstance(current["fecha_compra"], (date, datetime)):
         current["fecha_compra"] = current["fecha_compra"].strftime("%Y-%m-%d")
     else:
@@ -4123,7 +4351,7 @@ def update_purchase(compra_id, updates):
     current["turno"] = normalize_shift(current.get("turno"))
     changed_columns = {
         column: current[column]
-        for column in set(updates) | {"proveedor_detalle", "costo_unitario"}
+        for column in set(updates) | {"proveedor_detalle", "costo_unitario", "categoria"}
         if column in current
     }
     changed_columns["fecha_compra"] = current["fecha_compra"]
@@ -4717,21 +4945,84 @@ def render_kyte_recipe_editor():
             st.session_state.pop("kyte_recipe_editor", None)
             st.rerun()
 
-def load_kyte_analysis_data():
+def load_kyte_analysis_data(uploaded_file=None):
     try:
-        csv_bytes, filename, modified_time = load_kyte_csv_from_drive()
+        if uploaded_file is not None:
+            csv_bytes = uploaded_file.getvalue()
+            filename = uploaded_file.name
+            modified_time = ""
+        else:
+            local_files = sorted(DATA_DIR.glob("Sales_*.csv"))
+            if len(local_files) > 1:
+                raise RuntimeError(
+                    "Hay varios CSV Sales_*.csv en data. Carga el archivo que quieres analizar "
+                    "o deja uno solo en esa carpeta."
+                )
+            if local_files:
+                source_file = local_files[0]
+                csv_bytes = source_file.read_bytes()
+                filename = source_file.name
+                modified_time = ""
+            else:
+                csv_bytes, filename, modified_time = load_kyte_csv_from_drive()
         sales, components, errors = parse_kyte_csv_bytes(csv_bytes)
         return sales, components, errors, filename, modified_time, None
     except (RuntimeError, ValueError, pd.errors.ParserError) as error:
         return pd.DataFrame(), pd.DataFrame(), [], "", "", str(error)
 
+def normalize_kyte_payment_method(value):
+    normalized = normalize_kyte_text(value)
+    if normalized in ("cash", "efectivo"):
+        return "Efectivo"
+    if "debit" in normalized or "debito" in normalized or normalized.endswith("bito"):
+        return "Tarjeta débito"
+    if "credit" in normalized or "credito" in normalized or normalized.endswith("dito"):
+        return "Tarjeta crédito"
+    if "transfer" in normalized:
+        return "Transferencia"
+    if not normalized:
+        return "Sin clasificar"
+    return "Otros"
+
+def render_sales_cost_timeline(dataframe, date_column, title):
+    chart_data = dataframe.melt(
+        id_vars=[date_column],
+        value_vars=["Ventas", "Gastos"],
+        var_name="Tipo",
+        value_name="Monto",
+    )
+    chart = (
+        alt.Chart(chart_data)
+        .mark_line(point=True)
+        .encode(
+            x=alt.X(f"{date_column}:T", title=None, axis=alt.Axis(format="%d %b")),
+            y=alt.Y("Monto:Q", title="Ventas | Gastos", axis=alt.Axis(format="$,.0f")),
+            color=alt.Color("Tipo:N", title=None),
+            tooltip=[
+                alt.Tooltip(f"{date_column}:T", title="Fecha", format="%d/%m/%Y"),
+                alt.Tooltip("Tipo:N"),
+                alt.Tooltip("Monto:Q", title="Monto", format="$,.2f"),
+            ],
+        )
+        .properties(title=title, height=320)
+    )
+    st.altair_chart(chart, width="stretch")
+
 def render_analytics():
     st.markdown('<div class="section-title">Analytics de Kyte</div>', unsafe_allow_html=True)
-    sales, components, errors, filename, modified_time, error = load_kyte_analysis_data()
+    uploaded_file = st.file_uploader(
+        "Cargar archivo CSV de ventas de Kyte",
+        type=["csv"],
+        help="Si cargas un archivo, se analiza en esta sesión; también puedes usar el CSV local o el de Drive.",
+        key="kyte_sales_upload",
+    )
+    sales, components, errors, filename, modified_time, error = load_kyte_analysis_data(
+        uploaded_file
+    )
     if error:
         st.error(error)
         st.caption(
-            "La app requiere acceso de lectura a la carpeta de Drive y un único archivo CSV. "
+            "Carga un CSV aquí, coloca un archivo Sales_*.csv en data o configura el acceso a Drive. "
             "Comparte la carpeta con pos-app-sa@laflauteriastreamlit.iam.gserviceaccount.com "
             "y habilita Google Drive API en el proyecto de Google Cloud."
         )
@@ -4787,15 +5078,276 @@ def render_analytics():
         render_kyte_recipe_editor()
         return
 
+    period_tickets = period_sales.drop_duplicates("ticket_id").copy()
+    period_tickets["metodo_pago_normalizado"] = period_tickets["metodo_pago"].apply(
+        normalize_kyte_payment_method
+    )
+    purchases, purchases_error = load_purchase_analytics_data()
+    if purchases_error:
+        st.warning(
+            "No se pudieron leer todos los gastos de Google Sheets; se usan los registros locales. "
+            f"{purchases_error}"
+        )
+    if not purchases.empty:
+        purchases["fecha_compra"] = pd.to_datetime(
+            purchases["fecha_compra"], errors="coerce"
+        ).dt.date
+        period_purchases = purchases[
+            purchases["fecha_compra"].apply(
+                lambda value: isinstance(value, date) and start_date <= value <= end_date
+            )
+        ].copy()
+    else:
+        period_purchases = purchases.copy()
+
     total_items = int(period_sales["cantidad"].sum())
-    ticket_count = int(period_sales["ticket_id"].nunique())
-    metric_columns = st.columns(3)
+    ticket_count = int(len(period_tickets))
+    revenue_available = period_tickets["venta_total"].notna().any()
+    total_revenue = float(period_tickets["venta_total"].sum()) if revenue_available else 0
+    total_expenses = float(pd.to_numeric(
+        period_purchases["precio_total"], errors="coerce"
+    ).fillna(0).sum()) if not period_purchases.empty else 0
+    metric_columns = st.columns(4)
     metric_columns[0].metric("Tickets", ticket_count)
-    metric_columns[1].metric("Productos vendidos", total_items)
-    metric_columns[2].metric(
+    metric_columns[1].metric("Ventas", money(total_revenue) if revenue_available else "Sin importe")
+    metric_columns[2].metric("Gastos de compras", money(total_expenses))
+    metric_columns[3].metric(
         "Promedio de productos por ticket",
         f"{total_items / ticket_count:.1f}" if ticket_count else "0",
     )
+    if revenue_available:
+        payment_totals = period_tickets.groupby("metodo_pago_normalizado")["venta_total"].sum()
+        card_total = sum(
+            float(payment_totals.get(method, 0))
+            for method in ("Tarjeta débito", "Tarjeta crédito")
+        )
+        payment_columns = st.columns(3)
+        payment_columns[0].metric(
+            "Venta en efectivo",
+            money(float(payment_totals.get("Efectivo", 0))),
+        )
+        payment_columns[1].metric("Venta con tarjeta", money(card_total))
+        payment_columns[2].metric(
+            "Otros pagos",
+            money(float(payment_totals.get("Otros", 0)) + float(payment_totals.get("Sin clasificar", 0))),
+        )
+
+    calendar_dates = pd.date_range(start=start_date, end=end_date, freq="D")
+    daily_totals = pd.DataFrame({"fecha": calendar_dates})
+    daily_totals["fecha"] = daily_totals["fecha"].dt.date
+    if revenue_available:
+        revenue_by_date = period_tickets.groupby("fecha")["venta_total"].sum(min_count=1)
+        daily_totals["Ventas"] = daily_totals["fecha"].map(revenue_by_date).fillna(0)
+    else:
+        daily_totals["Ventas"] = 0
+    if period_purchases.empty:
+        daily_totals["Gastos"] = 0
+    else:
+        expense_by_date = period_purchases.groupby("fecha_compra")["precio_total"].sum()
+        daily_totals["Gastos"] = daily_totals["fecha"].map(expense_by_date).fillna(0)
+    st.subheader("Ventas y gastos por día")
+    if revenue_available:
+        render_sales_cost_timeline(daily_totals, "fecha", "Ventas y gastos por día")
+    else:
+        st.warning(
+            "El CSV no incluye importes en la columna Total; se muestran los gastos, "
+            "pero no se puede calcular la venta en pesos."
+        )
+        expense_daily = daily_totals[["fecha", "Gastos"]].melt(
+            id_vars=["fecha"], var_name="Tipo", value_name="Monto"
+        )
+        st.line_chart(expense_daily.set_index("fecha")["Monto"])
+
+    selected_days = (end_date - start_date).days + 1
+    if selected_days >= 7:
+        weekly_source = daily_totals.copy()
+        weekly_source["fecha"] = pd.to_datetime(weekly_source["fecha"])
+        weekly_source["inicio_semana"] = (
+            weekly_source["fecha"] - pd.to_timedelta(weekly_source["fecha"].dt.weekday, unit="D")
+        )
+        weekly_totals = (
+            weekly_source.groupby("inicio_semana", as_index=False)[["Ventas", "Gastos"]]
+            .sum()
+            .sort_values("inicio_semana")
+        )
+        st.subheader("Ventas y gastos por semana")
+        if revenue_available:
+            render_sales_cost_timeline(
+                weekly_totals,
+                "inicio_semana",
+                "Semana con inicio en lunes",
+            )
+        else:
+            st.info("No se muestran ventas semanales porque el CSV no contiene importes.")
+        if revenue_available:
+            weekday_sales = period_tickets.copy()
+            weekday_sales["weekday"] = pd.to_datetime(weekday_sales["fecha"]).dt.weekday
+            weekday_sales = weekday_sales.groupby("weekday")["venta_total"].sum()
+        else:
+            weekday_sales = pd.Series(dtype=float)
+        if not period_purchases.empty:
+            weekday_expenses = period_purchases.copy()
+            weekday_expenses["weekday"] = pd.to_datetime(
+                weekday_expenses["fecha_compra"]
+            ).dt.weekday
+            weekday_expenses = weekday_expenses.groupby("weekday")["precio_total"].sum()
+        else:
+            weekday_expenses = pd.Series(dtype=float)
+        weekday_frame = pd.DataFrame({
+            "Día": ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"],
+            "Ventas": [weekday_sales.get(day, 0) for day in range(7)],
+            "Gastos": [weekday_expenses.get(day, 0) for day in range(7)],
+        })
+        if revenue_available:
+            st.subheader("Ventas y gastos por día de la semana")
+            weekday_long = weekday_frame.melt(
+                id_vars=["Día"], var_name="Tipo", value_name="Monto"
+            )
+            weekday_chart = (
+                alt.Chart(weekday_long)
+                .mark_bar()
+                .encode(
+                    x=alt.X("Día:N", sort=weekday_frame["Día"].tolist(), title=None),
+                    xOffset="Tipo:N",
+                    y=alt.Y("Monto:Q", title="Ventas | Gastos", axis=alt.Axis(format="$,.0f")),
+                    color=alt.Color("Tipo:N", title=None),
+                    tooltip=[
+                        alt.Tooltip("Día:N"),
+                        alt.Tooltip("Tipo:N"),
+                        alt.Tooltip("Monto:Q", title="Monto", format="$,.2f"),
+                    ],
+                )
+                .properties(height=280)
+            )
+            st.altair_chart(weekday_chart, width="stretch")
+        if not period_purchases.empty:
+            weekly_expense_products = period_purchases.copy()
+            weekly_expense_products["inicio_semana"] = pd.to_datetime(
+                weekly_expense_products["fecha_compra"]
+            ).apply(lambda value: value - timedelta(days=value.weekday()))
+            top_expense_products = (
+                weekly_expense_products.groupby("producto")["precio_total"]
+                .sum()
+                .nlargest(10)
+                .index
+            )
+            weekly_expense_products = weekly_expense_products[
+                weekly_expense_products["producto"].isin(top_expense_products)
+            ].groupby(
+                ["inicio_semana", "producto"], as_index=False
+            )["precio_total"].sum()
+            st.subheader("Gastos de compras por producto y semana")
+            weekly_expense_chart = (
+                alt.Chart(weekly_expense_products)
+                .mark_bar()
+                .encode(
+                    x=alt.X("inicio_semana:T", title="Semana (inicio lunes)", axis=alt.Axis(format="%d %b")),
+                    y=alt.Y("precio_total:Q", title="Gasto", axis=alt.Axis(format="$,.0f")),
+                    color=alt.Color("producto:N", title="Producto"),
+                    tooltip=[
+                        alt.Tooltip("inicio_semana:T", title="Semana", format="%d/%m/%Y"),
+                        alt.Tooltip("producto:N", title="Producto"),
+                        alt.Tooltip("precio_total:Q", title="Gasto", format="$,.2f"),
+                    ],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(weekly_expense_chart, width="stretch")
+            weekly_expense_categories = period_purchases.copy()
+            weekly_expense_categories["inicio_semana"] = pd.to_datetime(
+                weekly_expense_categories["fecha_compra"]
+            ).apply(lambda value: value - timedelta(days=value.weekday()))
+            weekly_expense_categories = (
+                weekly_expense_categories.groupby(
+                    ["inicio_semana", "categoria"], as_index=False
+                )["precio_total"]
+                .sum()
+            )
+            weekly_expense_categories["proporcion"] = (
+                weekly_expense_categories["precio_total"]
+                / weekly_expense_categories.groupby("inicio_semana")["precio_total"].transform("sum")
+            )
+            st.subheader("Distribución semanal de gastos por categoría")
+            expense_mix_chart = (
+                alt.Chart(weekly_expense_categories)
+                .mark_bar()
+                .encode(
+                    x=alt.X("inicio_semana:T", title="Semana (inicio lunes)", axis=alt.Axis(format="%d %b")),
+                    y=alt.Y("proporcion:Q", stack="zero", title="Porcentaje", axis=alt.Axis(format="%")),
+                    color=alt.Color("categoria:N", title="Categoría"),
+                    tooltip=[
+                        alt.Tooltip("inicio_semana:T", title="Semana", format="%d/%m/%Y"),
+                        alt.Tooltip("categoria:N", title="Categoría"),
+                        alt.Tooltip("precio_total:Q", title="Gasto", format="$,.2f"),
+                        alt.Tooltip("proporcion:Q", title="Porcentaje", format=".1%"),
+                    ],
+                )
+                .properties(height=300)
+            )
+            st.altair_chart(expense_mix_chart, width="stretch")
+
+    if revenue_available:
+        payment_daily = (
+            period_tickets.groupby(
+                ["fecha", "metodo_pago_normalizado"], as_index=False
+            )["venta_total"]
+            .sum()
+        )
+        st.subheader("Ventas por día y método de pago")
+        payment_chart = (
+            alt.Chart(payment_daily)
+            .mark_bar()
+            .encode(
+                x=alt.X("fecha:T", title=None, axis=alt.Axis(format="%d %b")),
+                y=alt.Y("venta_total:Q", title="Ventas", axis=alt.Axis(format="$,.0f")),
+                color=alt.Color("metodo_pago_normalizado:N", title="Método de pago"),
+                tooltip=[
+                    alt.Tooltip("fecha:T", title="Fecha", format="%d/%m/%Y"),
+                    alt.Tooltip("metodo_pago_normalizado:N", title="Método"),
+                    alt.Tooltip("venta_total:Q", title="Ventas", format="$,.2f"),
+                ],
+            )
+            .properties(height=280)
+        )
+        st.altair_chart(payment_chart, width="stretch")
+
+    if not period_purchases.empty:
+        st.subheader("Gastos de compras por categoría")
+        expense_categories = (
+            period_purchases.groupby("categoria", as_index=False)["precio_total"]
+            .sum()
+            .sort_values("precio_total", ascending=False)
+        )
+        expense_columns = st.columns([3, 2])
+        with expense_columns[0]:
+            st.bar_chart(
+                expense_categories.set_index("categoria")["precio_total"],
+                horizontal=True,
+            )
+        with expense_columns[1]:
+            st.dataframe(
+                expense_categories.rename(columns={"categoria": "Categoría", "precio_total": "Gasto"}),
+                width="stretch",
+                hide_index=True,
+                column_config={"Gasto": st.column_config.NumberColumn(format="$%.2f")},
+            )
+        expense_products = (
+            period_purchases.groupby(["categoria", "producto"], as_index=False)["precio_total"]
+            .sum()
+            .sort_values("precio_total", ascending=False)
+            .head(15)
+        )
+        st.subheader("Productos con mayor gasto")
+        st.dataframe(
+            expense_products.rename(columns={
+                "categoria": "Categoría",
+                "producto": "Producto",
+                "precio_total": "Gasto",
+            }),
+            width="stretch",
+            hide_index=True,
+            column_config={"Gasto": st.column_config.NumberColumn(format="$%.2f")},
+        )
 
     product_summary = (
         period_sales.groupby(["categoria", "producto_final"], as_index=False)["cantidad"]
@@ -4822,13 +5374,43 @@ def render_analytics():
     st.subheader("Unidades por producto (incluye componentes de combos)")
     st.dataframe(component_summary, width="stretch", hide_index=True)
 
-    daily = (
-        period_sales.groupby("fecha", as_index=False)["cantidad"]
-        .sum()
-        .sort_values("fecha")
-    )
-    st.subheader("Ventas por día")
-    st.line_chart(daily.set_index("fecha")["cantidad"])
+    if selected_days >= 7 and not period_components.empty:
+        weekly_components = period_components.copy()
+        weekly_components["inicio_semana"] = pd.to_datetime(
+            weekly_components["fecha"]
+        ).apply(lambda value: value - timedelta(days=value.weekday()))
+        top_products = (
+            weekly_components.groupby("producto_final")["cantidad"]
+            .sum()
+            .nlargest(6)
+            .index
+        )
+        weekly_products = weekly_components[
+            weekly_components["producto_final"].isin(top_products)
+        ]
+        weekly_products = (
+            weekly_products.groupby(
+                ["inicio_semana", "producto_final"], as_index=False
+            )["cantidad"]
+            .sum()
+        )
+        st.subheader("Unidades vendidas por producto y semana")
+        weekly_product_chart = (
+            alt.Chart(weekly_products)
+            .mark_bar()
+            .encode(
+                x=alt.X("inicio_semana:T", title="Semana (inicio lunes)", axis=alt.Axis(format="%d %b")),
+                y=alt.Y("cantidad:Q", title="Unidades"),
+                color=alt.Color("producto_final:N", title="Producto"),
+                tooltip=[
+                    alt.Tooltip("inicio_semana:T", title="Semana", format="%d/%m/%Y"),
+                    alt.Tooltip("producto_final:N", title="Producto"),
+                    alt.Tooltip("cantidad:Q", title="Unidades"),
+                ],
+            )
+            .properties(height=300)
+        )
+        st.altair_chart(weekly_product_chart, width="stretch")
 
     recipes = load_kyte_recipes()
     demand, missing = calculate_prepared_demand(period_components, recipes)
@@ -6399,6 +6981,7 @@ def render_compras(empleado):
                 "proveedor_detalle",
                 "forma_pago",
                 "producto",
+                "categoria",
                 "unidad_medida",
                 "cantidad",
                 "precio_total",
@@ -6416,7 +6999,7 @@ def render_compras(empleado):
             df_editable = df_show[display_columns].reset_index(drop=True).copy()
             for column in [
                 "compra_id", "fecha_hora_registro", "proveedor", "proveedor_detalle",
-                "forma_pago", "producto", "unidad_medida", "turno", "colaborador", "nota",
+                "forma_pago", "producto", "categoria", "unidad_medida", "turno", "colaborador", "nota",
                 "registrado_por", "sincronizado_gsheets",
             ]:
                 df_editable[column] = df_editable[column].astype("string").fillna("")
@@ -6434,6 +7017,7 @@ def render_compras(empleado):
                     "costo_unitario",
                     "registrado_por",
                     "sincronizado_gsheets",
+                    "categoria",
                 ],
                 column_config={
                     "compra_id": st.column_config.TextColumn("ID"),
@@ -6458,6 +7042,7 @@ def render_compras(empleado):
                         required=True,
                     ),
                     "producto": st.column_config.TextColumn("Producto", required=True),
+                    "categoria": st.column_config.TextColumn("Categoría"),
                     "unidad_medida": st.column_config.TextColumn("Unidad", required=True),
                     "cantidad": st.column_config.NumberColumn(
                         "Cantidad",
@@ -6508,7 +7093,13 @@ def render_compras(empleado):
 
     with tab_dicc:
         st.subheader("Diccionario estándar de productos")
-        st.caption("Los nombres uniformes permiten analizar compras sin duplicados por ortografía.")
+        if "purchase_category_sync_status" in st.session_state:
+            status_type, status_message = st.session_state.pop("purchase_category_sync_status")
+            getattr(st, status_type)(status_message)
+        st.caption(
+            "La categoría sirve para analizar gastos. Al guardar, la app actualiza las compras "
+            "históricas locales y las filas correspondientes de Google Sheets."
+        )
         edited_cat = st.data_editor(
             full_catalog_df,
             width="stretch",
@@ -6516,6 +7107,11 @@ def render_compras(empleado):
             num_rows="dynamic",
             column_config={
                 "producto": st.column_config.TextColumn("Nombre estándar del producto", required=True),
+                "categoria": st.column_config.SelectboxColumn(
+                    "Categoría",
+                    options=CATEGORIAS_COMPRAS,
+                    required=True,
+                ),
                 "unidad_default": st.column_config.SelectboxColumn("Unidad habitual", options=unit_options, default="kg"),
                 "proveedor_sugerido": st.column_config.SelectboxColumn(
                     "Proveedor habitual",
@@ -6528,7 +7124,18 @@ def render_compras(empleado):
         )
         if st.button("Guardar cambios del diccionario", type="primary", width="stretch", key="btn_save_catalogo"):
             save_purchase_catalog(edited_cat)
-            st.success("Diccionario de productos actualizado.")
+            _, sheet_ok, sheet_count, sheet_error = update_purchase_category_history()
+            status_message = (
+                f"Diccionario guardado y categorías locales sincronizadas; "
+                f"{sheet_count} filas de Google Sheets actualizadas."
+                if sheet_ok
+                else f"Diccionario guardado y categorías locales sincronizadas. "
+                f"No se pudo actualizar Google Sheets: {sheet_error}"
+            )
+            st.session_state["purchase_category_sync_status"] = (
+                "success" if sheet_ok else "warning",
+                status_message,
+            )
             st.rerun()
 
         st.divider()
