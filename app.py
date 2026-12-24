@@ -4312,6 +4312,7 @@ def get_recipe_cost_worksheet(tipo):
         RECIPE_COST_HISTORY_COLUMNS,
     )
 
+@st.cache_data(ttl=60, show_spinner=False)
 def read_recipe_cost_sheet(tipo):
     worksheet, error = get_recipe_cost_worksheet(tipo)
     if worksheet is None:
@@ -4332,17 +4333,31 @@ def read_recipe_cost_sheet(tipo):
     history["costo_unitario"] = pd.to_numeric(history["costo_unitario"], errors="coerce")
     return history[RECIPE_COST_HISTORY_COLUMNS], None
 
-def append_recipe_cost_to_sheet(snapshot):
-    worksheet, error = get_recipe_cost_worksheet(snapshot["tipo"])
+def append_recipe_costs_to_sheet(tipo, snapshots):
+    if not snapshots:
+        return True, None
+    worksheet, error = get_recipe_cost_worksheet(tipo)
     if worksheet is None:
         return False, error
     try:
         headers = [str(column).strip() for column in worksheet.row_values(1)]
-        row = [snapshot.get(column, "") for column in headers]
-        worksheet.append_row(row, value_input_option="RAW")
+        rows = [
+            [snapshot.get(column, "") for column in headers]
+            for snapshot in snapshots
+        ]
+        worksheet.append_rows(rows, value_input_option="RAW")
         return True, None
     except Exception as error:
         return False, f"No se pudo guardar el costeo en {worksheet.title}: {error}"
+
+def append_recipe_cost_to_sheet(snapshot):
+    synced, error = append_recipe_costs_to_sheet(
+        snapshot["tipo"],
+        [snapshot],
+    )
+    if synced:
+        read_recipe_cost_sheet.clear()
+    return synced, error
 
 def normalize_recipe_cost_history(history):
     normalized = history.copy()
@@ -4363,6 +4378,7 @@ def load_recipe_cost_history():
 
     remote_histories = []
     errors = []
+    sheets_changed = False
     for tipo in COSTING_WORKSHEET_NAMES:
         remote_history, error = read_recipe_cost_sheet(tipo)
         if error:
@@ -4376,10 +4392,15 @@ def load_recipe_cost_history():
             local_history["tipo"].astype(str).eq(tipo)
             & ~local_history["costeo_id"].fillna("").astype(str).str.strip().isin(remote_ids)
         )
-        for _, pending in local_history[pending_mask].iterrows():
-            _, sync_error = append_recipe_cost_to_sheet(pending.to_dict())
-            if sync_error:
-                errors.append(sync_error)
+        pending_snapshots = [
+            pending.to_dict()
+            for _, pending in local_history[pending_mask].iterrows()
+        ]
+        synced, sync_error = append_recipe_costs_to_sheet(tipo, pending_snapshots)
+        if sync_error:
+            errors.append(sync_error)
+        elif pending_snapshots:
+            sheets_changed = True
 
     combined = pd.concat(
         [local_history, *remote_histories],
@@ -4402,6 +4423,8 @@ def load_recipe_cost_history():
             index=False,
             encoding="utf-8-sig",
         )
+    if sheets_changed:
+        read_recipe_cost_sheet.clear()
     return combined, " ".join(dict.fromkeys(errors)) or None
 
 def latest_recipe_cost_record(history, tipo, categoria, producto):
