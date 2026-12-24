@@ -61,6 +61,11 @@ CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJ
 CASH_CUTS_WORKSHEET_NAME = "Cortes_Caja"
 PRODUCTION_SHEET_URL = "https://docs.google.com/spreadsheets/d/1W_KzdEWaquXj-0AV18xDzjhVw-n_i9JaDlMo1rVbTO8/edit?usp=sharing"
 PRODUCTION_WORKSHEET_NAME = "Produccion_Diaria"
+COSTING_SHEET_URL = "https://docs.google.com/spreadsheets/d/1inF7En_fasyizTKvnNlDBfa-ivSX0f0kiM8hiVjWg8Q/edit"
+COSTING_WORKSHEET_NAMES = {
+    "receta": "Costeo_Recetas",
+    "producto_final": "Costeo_Productos_Finales",
+}
 INVENTORY_WORKSHEET_NAME = "Inventario"
 ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing"
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
@@ -4299,17 +4304,105 @@ COSTING_PRODUCT_GROUPS = {
     },
 }
 
-def load_recipe_cost_history():
-    if not RECIPE_COST_HISTORY_FILE.exists():
-        return pd.DataFrame(columns=RECIPE_COST_HISTORY_COLUMNS)
-    history = pd.read_csv(RECIPE_COST_HISTORY_FILE)
+def get_recipe_cost_worksheet(tipo):
+    worksheet_name = COSTING_WORKSHEET_NAMES[tipo]
+    return get_named_gsheets_worksheet(
+        COSTING_SHEET_URL,
+        worksheet_name,
+        RECIPE_COST_HISTORY_COLUMNS,
+    )
+
+def read_recipe_cost_sheet(tipo):
+    worksheet, error = get_recipe_cost_worksheet(tipo)
+    if worksheet is None:
+        return pd.DataFrame(columns=RECIPE_COST_HISTORY_COLUMNS), error
+    try:
+        records = worksheet.get_all_records()
+    except Exception as error:
+        return pd.DataFrame(columns=RECIPE_COST_HISTORY_COLUMNS), (
+            f"No se pudo leer {worksheet.title} en Google Sheets: {error}"
+        )
+    history = pd.DataFrame(records)
     for column in RECIPE_COST_HISTORY_COLUMNS:
         if column not in history.columns:
             history[column] = ""
+    history["tipo"] = tipo
     history["rendimiento"] = pd.to_numeric(history["rendimiento"], errors="coerce")
     history["costo_total"] = pd.to_numeric(history["costo_total"], errors="coerce")
     history["costo_unitario"] = pd.to_numeric(history["costo_unitario"], errors="coerce")
-    return history[RECIPE_COST_HISTORY_COLUMNS]
+    return history[RECIPE_COST_HISTORY_COLUMNS], None
+
+def append_recipe_cost_to_sheet(snapshot):
+    worksheet, error = get_recipe_cost_worksheet(snapshot["tipo"])
+    if worksheet is None:
+        return False, error
+    try:
+        headers = [str(column).strip() for column in worksheet.row_values(1)]
+        row = [snapshot.get(column, "") for column in headers]
+        worksheet.append_row(row, value_input_option="RAW")
+        return True, None
+    except Exception as error:
+        return False, f"No se pudo guardar el costeo en {worksheet.title}: {error}"
+
+def normalize_recipe_cost_history(history):
+    normalized = history.copy()
+    for column in RECIPE_COST_HISTORY_COLUMNS:
+        if column not in normalized.columns:
+            normalized[column] = ""
+    for column in ["rendimiento", "costo_total", "costo_unitario"]:
+        normalized[column] = pd.to_numeric(normalized[column], errors="coerce")
+    return normalized[RECIPE_COST_HISTORY_COLUMNS]
+
+def load_recipe_cost_history():
+    if not RECIPE_COST_HISTORY_FILE.exists():
+        local_history = pd.DataFrame(columns=RECIPE_COST_HISTORY_COLUMNS)
+    else:
+        local_history = normalize_recipe_cost_history(
+            pd.read_csv(RECIPE_COST_HISTORY_FILE)
+        )
+
+    remote_histories = []
+    errors = []
+    for tipo in COSTING_WORKSHEET_NAMES:
+        remote_history, error = read_recipe_cost_sheet(tipo)
+        if error:
+            errors.append(error)
+            continue
+        remote_histories.append(remote_history)
+        remote_ids = set(
+            remote_history["costeo_id"].fillna("").astype(str).str.strip()
+        )
+        pending_mask = (
+            local_history["tipo"].astype(str).eq(tipo)
+            & ~local_history["costeo_id"].fillna("").astype(str).str.strip().isin(remote_ids)
+        )
+        for _, pending in local_history[pending_mask].iterrows():
+            _, sync_error = append_recipe_cost_to_sheet(pending.to_dict())
+            if sync_error:
+                errors.append(sync_error)
+
+    combined = pd.concat(
+        [local_history, *remote_histories],
+        ignore_index=True,
+        sort=False,
+    )
+    ids = combined["costeo_id"].fillna("").astype(str).str.strip()
+    identified = combined[ids.ne("")].drop_duplicates(
+        subset=["costeo_id"], keep="last"
+    )
+    unidentified = combined[ids.eq("")]
+    combined = normalize_recipe_cost_history(pd.concat(
+        [identified, unidentified],
+        ignore_index=True,
+        sort=False,
+    ))
+    if remote_histories:
+        combined.to_csv(
+            RECIPE_COST_HISTORY_FILE,
+            index=False,
+            encoding="utf-8-sig",
+        )
+    return combined, " ".join(dict.fromkeys(errors)) or None
 
 def latest_recipe_cost_record(history, tipo, categoria, producto):
     matches = history[
@@ -4410,7 +4503,16 @@ def calculate_recipe_cost(ingredient_rows, ingredient_options):
         errors.append("Añade al menos un ingrediente con cantidad.")
     return ingredients, sum(item["costo_total"] for item in ingredients), errors
 
-def save_recipe_cost_snapshot(tipo, categoria, producto, rendimiento, unidad_rendimiento, ingredientes, costo_total):
+def save_recipe_cost_snapshot(
+    tipo,
+    categoria,
+    producto,
+    rendimiento,
+    unidad_rendimiento,
+    ingredientes,
+    costo_total,
+    history,
+):
     if rendimiento <= 0:
         raise ValueError("El rendimiento debe ser mayor que cero.")
     if not ingredientes:
@@ -4428,12 +4530,12 @@ def save_recipe_cost_snapshot(tipo, categoria, producto, rendimiento, unidad_ren
         "costo_unitario": round(float(costo_total) / float(rendimiento), 6),
         "ingredientes_json": json.dumps(ingredientes, ensure_ascii=False),
     }
-    history = load_recipe_cost_history()
     history = pd.concat([history, pd.DataFrame([snapshot])], ignore_index=True)
     history[RECIPE_COST_HISTORY_COLUMNS].to_csv(
         RECIPE_COST_HISTORY_FILE, index=False, encoding="utf-8-sig"
     )
-    return snapshot
+    _, sync_error = append_recipe_cost_to_sheet(snapshot)
+    return snapshot, sync_error
 
 def load_purchase_analytics_data():
     local = load_purchases()
@@ -7768,7 +7870,7 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
         elif rendimiento <= 0:
             st.warning("El rendimiento debe ser mayor que cero.")
         else:
-            save_recipe_cost_snapshot(
+            _, sync_error = save_recipe_cost_snapshot(
                 tipo,
                 categoria,
                 producto,
@@ -7776,20 +7878,25 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
                 unidad_rendimiento,
                 ingredients,
                 total_cost,
+                history,
             )
-            st.success("Costeo guardado en el histórico.")
+            if sync_error:
+                st.warning(
+                    "El costeo se guardó localmente, pero no se pudo sincronizar con Google Sheets. "
+                    + sync_error
+                )
+            else:
+                st.success("Costeo guardado localmente y en Google Sheets.")
             st.rerun()
     st.subheader("Histórico de costos y formulación")
     render_costing_history(history, tipo, categoria, producto, key)
 
-def render_costeo_recetas():
+def render_costeo_recetas(purchases, history):
     st.subheader("Costeo de recetas")
     st.caption(
         "Registra las cantidades usadas y el peso final obtenido para calcular el costo por kg, "
         "litro, pieza o porción. Los nombres base se pueden costear varias veces."
     )
-    purchases = load_purchases()
-    history = load_recipe_cost_history()
     ingredient_options = costing_ingredient_options(purchases, history)
     recipe = st.selectbox(
         "Guiso o preparado",
@@ -7806,14 +7913,12 @@ def render_costeo_recetas():
         f"receta_{slug(recipe)}",
     )
 
-def render_costeo_productos_finales():
+def render_costeo_productos_finales(purchases, history):
     st.subheader("Costeo de productos finales")
     st.caption(
         "Selecciona ingredientes comprados o preparados ya costeados. Puedes agregar variantes "
         "con el nombre que usan en el menú; los rendimientos se expresan en piezas, porciones o litros."
     )
-    purchases = load_purchases()
-    history = load_recipe_cost_history()
     ingredient_options = costing_ingredient_options(
         purchases, history, include_preparations=True
     )
@@ -7852,14 +7957,27 @@ def render_costeo_productos_finales():
 
 def render_costeo():
     st.markdown('<div class="section-title">Costeo de recetas y productos</div>', unsafe_allow_html=True)
+    st.caption(
+        "El historial se conserva en el respaldo local y se sincroniza en las pestañas "
+        "Costeo_Recetas y Costeo_Productos_Finales del Google Sheet compartido."
+    )
+    st.markdown(f"[Abrir Google Sheet de costeos]({COSTING_SHEET_URL})")
+    history, sheet_error = load_recipe_cost_history()
+    if sheet_error:
+        st.warning(
+            "No se pudo leer o sincronizar todo el historial de Google Sheets; se conserva "
+            "y muestra el respaldo local. Verifica que la cuenta de servicio tenga permiso "
+            "de Editor en el spreadsheet. " + sheet_error
+        )
+    purchases = load_purchases()
     tab_recetas, tab_productos = st.tabs([
         "Costeo de recetas",
         "Costeo de productos finales",
     ])
     with tab_recetas:
-        render_costeo_recetas()
+        render_costeo_recetas(purchases, history)
     with tab_productos:
-        render_costeo_productos_finales()
+        render_costeo_productos_finales(purchases, history)
 
 @st.dialog("Nuevo producto")
 def open_new_product_dialog():
