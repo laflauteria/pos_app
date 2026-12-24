@@ -4262,6 +4262,7 @@ RECIPE_COST_HISTORY_COLUMNS = [
     "unidad_rendimiento",
     "costo_total",
     "costo_unitario",
+    "precio_venta",
     "ingredientes_json",
 ]
 
@@ -4279,30 +4280,323 @@ RECIPES_TO_COST = [
 
 COSTING_PRODUCT_GROUPS = {
     "Flautas": {
+        "title": "Flautas",
+        "table": "flautas",
         "unit": "pieza",
-        "products": [f"Flauta de {flavor.lower()}" for flavor in SABORES_FLAUTA],
+        "products": [
+            "Flauta de pollo",
+            "Flauta de papa",
+            "Flauta de tinga",
+            "Flauta de cochinita",
+            "Flauta de queso",
+        ],
     },
     "Torta de chilaquiles": {
+        "title": "Chilaquiles suizos y torta de chilaquiles",
+        "table": "chilaquiles",
         "unit": "pieza",
-        "products": ["Torta de chilaquiles"],
+        "products": ["Chilaquiles suizos", "Torta de chilaquiles"],
     },
     "Enchiladas suizas y enfrijoladas": {
+        "title": "Enchiladas suizas y enfrijoladas",
+        "table": "flautas",
         "unit": "porción",
         "products": ["Enchiladas suizas", "Enfrijoladas"],
     },
     "Birria y quesabirrias": {
+        "title": "Birria y quesabirrias",
+        "table": "birria",
         "unit": "porción",
-        "products": ["Birria (porción)", "Quesabirria"],
+        "products": ["Vaso de birria", "Quesabirria"],
     },
     "Aguas": {
-        "unit": "litro",
+        "title": "Aguas",
+        "table": "aguas",
+        "unit": "pieza",
         "products": [f"Agua de {flavor.lower()}" for flavor in SABORES_AGUA],
     },
     "Bolis": {
+        "title": "Bolis",
+        "table": "bolis",
         "unit": "pieza",
         "products": [f"Boli de {flavor.lower()}" for flavor in SABORES_BOLIS],
     },
 }
+
+COSTING_FINAL_TABLE_COLUMNS = {
+    "flautas": [
+        "Producto final",
+        "Costo de tortilla",
+        "Gramaje del relleno",
+        "Costo de relleno",
+        "Costo de freir",
+        "Gramaje de la salsa",
+        "Costo de la salsa",
+        "Costo del queso",
+        "Costo de la crema",
+        "Costo de la lechuga",
+        "Costo de empaque",
+        "Costo final",
+        "Precio de venta",
+        "Utilidad bruta",
+        "Margen bruto",
+    ],
+    "chilaquiles": [
+        "Producto final",
+        "Gramaje de totopos",
+        "Costo de totopos",
+        "Gramaje de pechuga/pollo preparado",
+        "Costo de pechuga/pollo preparado",
+        "Costo de telera (Solo para torta)",
+        "Gramaje de la salsa",
+        "Costo de la salsa",
+        "Gramaje del queso",
+        "Costo del queso",
+        "Costo de empaque",
+        "Costo final",
+        "Precio de venta",
+        "Utilidad bruta",
+        "Margen bruto",
+    ],
+    "aguas": [
+        "Producto final",
+        "Costo de agua preparada",
+        "Costo de empaque",
+        "Costo final",
+        "Precio de venta",
+        "Utilidad bruta",
+        "Margen bruto",
+    ],
+    "bolis": [
+        "Producto final",
+        "Costo de preparado",
+        "Costo de empaque",
+        "Costo final",
+        "Precio de venta",
+        "Utilidad bruta",
+        "Margen bruto",
+    ],
+    "birria": [
+        "Producto final",
+        "Gramaje de carne",
+        "Costo de carne",
+        "Gramaje de queso",
+        "Costo de queso",
+        "Costos limon y salsa",
+        "Costo de empaque",
+        "Costo de tortilla",
+        "Costo final",
+        "Precio de venta",
+        "Utilidad bruta",
+        "Margen bruto",
+    ],
+}
+
+def costing_menu_prices():
+    return {
+        normalize_kyte_text(product["nombre"]): float(product["precio"])
+        for product in load_products(include_inactive=True)
+    }
+
+def costing_suggested_sale_price(product, menu_prices):
+    normalized = normalize_kyte_text(product)
+    candidates = [normalized]
+    if normalized.startswith("flauta de "):
+        candidates.append("flauta")
+    elif normalized.startswith("agua de "):
+        candidates.append("agua")
+    elif normalized.startswith("boli de "):
+        candidates.append("bolis")
+    for candidate in candidates:
+        if candidate in menu_prices:
+            return menu_prices[candidate]
+    return 0.0
+
+def costing_component(table, product, ingredient):
+    normalized = normalize_kyte_text(ingredient)
+    normalized_product = normalize_kyte_text(product)
+    if any(word in normalized for word in ["empaque", "vaso", "tapa", "bolsa", "servilleta"]):
+        return "empaque"
+    if table in ("aguas", "bolis"):
+        return "preparado"
+    if table == "chilaquiles":
+        if "totopo" in normalized:
+            return "totopos"
+        if any(word in normalized for word in ["telera", "bolillo"]):
+            return "telera"
+        if "queso" in normalized:
+            return "queso"
+        if any(word in normalized for word in ["salsa", "jitomate", "tomate", "chile"]):
+            return "salsa"
+        if any(word in normalized for word in ["pollo", "pechuga"]):
+            return "pollo"
+        return "pollo"
+    if table == "birria":
+        if "queso" in normalized:
+            return "queso"
+        if "tortilla" in normalized:
+            return "tortilla"
+        if any(word in normalized for word in ["limon", "salsa"]):
+            return "salsa"
+        return "carne"
+    if any(word in normalized for word in ["aceite", "manteca"]):
+        return "freir"
+    if any(word in normalized for word in ["lechuga"]):
+        return "lechuga"
+    if any(word in normalized for word in ["crema"]):
+        return "crema"
+    if "queso" in normalized:
+        if "queso" in normalized_product:
+            return "relleno"
+        return "queso"
+    if "tortilla" in normalized:
+        return "tortilla"
+    if any(word in normalized for word in ["salsa", "frijol", "limon"]):
+        return "salsa"
+    return "relleno"
+
+def costing_component_quantity(quantity, unit, component):
+    normalized_unit = normalize_kyte_text(unit)
+    if component in ("relleno", "totopos", "pollo", "carne", "queso"):
+        if normalized_unit in ("kg", "kilo", "kilos", "kilogramo", "kilogramos"):
+            return quantity * 1000
+    if component == "salsa" and normalized_unit in (
+        "l", "lt", "litro", "litros", "mililitro", "mililitros"
+    ):
+        if normalized_unit in ("l", "lt", "litro", "litros"):
+            return quantity * 1000
+    return quantity
+
+def costing_final_table_row(table, product, record, suggested_price):
+    columns = COSTING_FINAL_TABLE_COLUMNS[table]
+    row = {column: None for column in columns}
+    row["Producto final"] = product
+    price = suggested_price
+    if record is None:
+        row["Precio de venta"] = price if price > 0 else None
+        return row
+
+    raw_ingredients = record.get("ingredientes_json")
+    ingredients = (
+        json.loads(raw_ingredients)
+        if raw_ingredients and pd.notna(raw_ingredients)
+        else []
+    )
+    yield_amount = pd.to_numeric(record.get("rendimiento"), errors="coerce")
+    if pd.isna(yield_amount) or yield_amount <= 0:
+        yield_amount = 1.0
+    component_costs = {}
+    component_quantities = {}
+    for ingredient in ingredients:
+        component = costing_component(table, product, ingredient.get("ingrediente", ""))
+        quantity = pd.to_numeric(ingredient.get("cantidad"), errors="coerce")
+        line_cost = pd.to_numeric(ingredient.get("costo_total"), errors="coerce")
+        if pd.isna(quantity):
+            quantity = 0.0
+        if pd.isna(line_cost):
+            unit_cost = pd.to_numeric(ingredient.get("costo_unitario"), errors="coerce")
+            line_cost = quantity * (0.0 if pd.isna(unit_cost) else unit_cost)
+        component_costs[component] = component_costs.get(component, 0.0) + float(line_cost) / yield_amount
+        component_quantities[component] = component_quantities.get(component, 0.0) + (
+            costing_component_quantity(float(quantity), ingredient.get("unidad", ""), component)
+            / yield_amount
+        )
+
+    cost = pd.to_numeric(record.get("costo_unitario"), errors="coerce")
+    if pd.isna(cost):
+        cost = sum(component_costs.values())
+    stored_price = pd.to_numeric(record.get("precio_venta"), errors="coerce")
+    if not pd.isna(stored_price) and stored_price > 0:
+        price = float(stored_price)
+
+    component_columns = {
+        "flautas": {
+            "tortilla": ("Costo de tortilla",),
+            "relleno": ("Gramaje del relleno", "Costo de relleno"),
+            "freir": ("Costo de freir",),
+            "salsa": ("Gramaje de la salsa", "Costo de la salsa"),
+            "queso": ("Costo del queso",),
+            "crema": ("Costo de la crema",),
+            "lechuga": ("Costo de la lechuga",),
+            "empaque": ("Costo de empaque",),
+        },
+        "chilaquiles": {
+            "totopos": ("Gramaje de totopos", "Costo de totopos"),
+            "pollo": ("Gramaje de pechuga/pollo preparado", "Costo de pechuga/pollo preparado"),
+            "telera": ("Costo de telera (Solo para torta)",),
+            "salsa": ("Gramaje de la salsa", "Costo de la salsa"),
+            "queso": ("Gramaje del queso", "Costo del queso"),
+            "empaque": ("Costo de empaque",),
+        },
+        "aguas": {
+            "preparado": ("Costo de agua preparada",),
+            "empaque": ("Costo de empaque",),
+        },
+        "bolis": {
+            "preparado": ("Costo de preparado",),
+            "empaque": ("Costo de empaque",),
+        },
+        "birria": {
+            "carne": ("Gramaje de carne", "Costo de carne"),
+            "queso": ("Gramaje de queso", "Costo de queso"),
+            "salsa": ("Costos limon y salsa",),
+            "empaque": ("Costo de empaque",),
+            "tortilla": ("Costo de tortilla",),
+        },
+    }
+    for component, component_column_names in component_columns[table].items():
+        cost_column = component_column_names[-1]
+        if len(component_column_names) == 2:
+            quantity_column = component_column_names[0]
+            row[quantity_column] = component_quantities.get(component, 0.0)
+        row[cost_column] = component_costs.get(component, 0.0)
+    row["Costo final"] = float(cost)
+    row["Precio de venta"] = price if price > 0 else None
+    if price > 0:
+        row["Utilidad bruta"] = price - float(cost)
+        row["Margen bruto"] = (price - float(cost)) / price
+    return row
+
+def render_costing_final_table(category, config, history, menu_prices):
+    category_history = history[
+        history["tipo"].astype(str).eq("producto_final")
+        & history["categoria"].astype(str).eq(category)
+    ]
+    existing_names = category_history["producto"].dropna().astype(str).tolist()
+    products = list(dict.fromkeys(config["products"] + existing_names))
+    table = config["table"]
+    rows = []
+    for product in products:
+        record = latest_recipe_cost_record(
+            history, "producto_final", category, product
+        )
+        rows.append(costing_final_table_row(
+            table,
+            product,
+            record,
+            costing_suggested_sale_price(product, menu_prices),
+        ))
+    money_columns = {
+        column: st.column_config.NumberColumn(column, format="$%.2f")
+        for column in COSTING_FINAL_TABLE_COLUMNS[table]
+        if column.startswith("Costo")
+        or column.startswith("Costos")
+        or column in ("Precio de venta", "Utilidad bruta")
+    }
+    quantity_columns = {
+        column: st.column_config.NumberColumn(column, format="%.1f")
+        for column in COSTING_FINAL_TABLE_COLUMNS[table]
+        if column.startswith("Gramaje")
+    }
+    column_config = {"Margen bruto": st.column_config.NumberColumn("Margen bruto", format="%.1%")}
+    column_config.update(money_columns)
+    column_config.update(quantity_columns)
+    st.dataframe(
+        pd.DataFrame(rows, columns=COSTING_FINAL_TABLE_COLUMNS[table]),
+        width="stretch",
+        hide_index=True,
+        column_config=column_config,
+    )
 
 def get_recipe_cost_worksheet(tipo):
     worksheet_name = COSTING_WORKSHEET_NAMES[tipo]
@@ -4331,6 +4625,7 @@ def read_recipe_cost_sheet(tipo):
     history["rendimiento"] = pd.to_numeric(history["rendimiento"], errors="coerce")
     history["costo_total"] = pd.to_numeric(history["costo_total"], errors="coerce")
     history["costo_unitario"] = pd.to_numeric(history["costo_unitario"], errors="coerce")
+    history["precio_venta"] = pd.to_numeric(history["precio_venta"], errors="coerce")
     return history[RECIPE_COST_HISTORY_COLUMNS], None
 
 def append_recipe_costs_to_sheet(tipo, snapshots):
@@ -4364,7 +4659,7 @@ def normalize_recipe_cost_history(history):
     for column in RECIPE_COST_HISTORY_COLUMNS:
         if column not in normalized.columns:
             normalized[column] = ""
-    for column in ["rendimiento", "costo_total", "costo_unitario"]:
+    for column in ["rendimiento", "costo_total", "costo_unitario", "precio_venta"]:
         normalized[column] = pd.to_numeric(normalized[column], errors="coerce")
     return normalized[RECIPE_COST_HISTORY_COLUMNS]
 
@@ -4535,6 +4830,7 @@ def save_recipe_cost_snapshot(
     ingredientes,
     costo_total,
     history,
+    precio_venta=0.0,
 ):
     if rendimiento <= 0:
         raise ValueError("El rendimiento debe ser mayor que cero.")
@@ -4551,6 +4847,7 @@ def save_recipe_cost_snapshot(
         "unidad_rendimiento": unidad_rendimiento,
         "costo_total": round(float(costo_total), 6),
         "costo_unitario": round(float(costo_total) / float(rendimiento), 6),
+        "precio_venta": round(float(precio_venta), 2),
         "ingredientes_json": json.dumps(ingredientes, ensure_ascii=False),
     }
     history = pd.concat([history, pd.DataFrame([snapshot])], ignore_index=True)
@@ -7753,20 +8050,36 @@ def render_costing_history(history, tipo, categoria, producto, key):
         matching["fecha_registro"], errors="coerce"
     )
     matching = matching.sort_values("fecha_registro", ascending=False)
+    display_columns = [
+        "fecha_registro",
+        "rendimiento",
+        "unidad_rendimiento",
+        "costo_total",
+        "costo_unitario",
+    ]
+    rename_columns = {
+        "fecha_registro": "Fecha y hora",
+        "rendimiento": "Rendimiento",
+        "unidad_rendimiento": "Unidad",
+        "costo_total": "Costo total",
+        "costo_unitario": "Costo por unidad",
+    }
+    if tipo == "producto_final":
+        matching["utilidad_bruta"] = matching["precio_venta"] - matching["costo_unitario"]
+        matching["margen_bruto"] = matching.apply(
+            lambda row: row["utilidad_bruta"] / row["precio_venta"]
+            if pd.notna(row["precio_venta"]) and row["precio_venta"] > 0
+            else None,
+            axis=1,
+        )
+        display_columns.extend(["precio_venta", "utilidad_bruta", "margen_bruto"])
+        rename_columns.update({
+            "precio_venta": "Precio de venta",
+            "utilidad_bruta": "Utilidad bruta",
+            "margen_bruto": "Margen bruto",
+        })
     st.dataframe(
-        matching[[
-            "fecha_registro",
-            "rendimiento",
-            "unidad_rendimiento",
-            "costo_total",
-            "costo_unitario",
-        ]].rename(columns={
-            "fecha_registro": "Fecha y hora",
-            "rendimiento": "Rendimiento",
-            "unidad_rendimiento": "Unidad",
-            "costo_total": "Costo total",
-            "costo_unitario": "Costo por unidad",
-        }),
+        matching[display_columns].rename(columns=rename_columns),
         width="stretch",
         hide_index=True,
         column_config={
@@ -7774,6 +8087,9 @@ def render_costing_history(history, tipo, categoria, producto, key):
             "Rendimiento": st.column_config.NumberColumn("Rendimiento", format="%.3f"),
             "Costo total": st.column_config.NumberColumn("Costo total", format="$%.2f"),
             "Costo por unidad": st.column_config.NumberColumn("Costo por unidad", format="$%.4f"),
+            "Precio de venta": st.column_config.NumberColumn("Precio de venta", format="$%.2f"),
+            "Utilidad bruta": st.column_config.NumberColumn("Utilidad bruta", format="$%.2f"),
+            "Margen bruto": st.column_config.NumberColumn("Margen bruto", format="%.1%"),
         },
     )
     ingredient_history = []
@@ -7800,7 +8116,16 @@ def render_costing_history(history, tipo, categoria, producto, key):
                 },
             )
 
-def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_options, history, key):
+def render_costing_editor(
+    tipo,
+    categoria,
+    producto,
+    unidad_default,
+    ingredient_options,
+    history,
+    key,
+    precio_venta_sugerido=0.0,
+):
     record = latest_recipe_cost_record(history, tipo, categoria, producto)
     rows, unavailable = costing_default_ingredient_rows(record, ingredient_options)
     if unavailable:
@@ -7820,6 +8145,7 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
         )
     yield_default = 1.0
     unit_default_value = unidad_default
+    precio_venta = float(precio_venta_sugerido or 0)
     if record is not None:
         stored_yield = pd.to_numeric(record.get("rendimiento"), errors="coerce")
         if not pd.isna(stored_yield) and stored_yield > 0:
@@ -7827,7 +8153,11 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
         stored_unit = str(record.get("unidad_rendimiento", "")).strip()
         if stored_unit:
             unit_default_value = stored_unit
-    yield_col, unit_col = st.columns([1, 1])
+        stored_price = pd.to_numeric(record.get("precio_venta"), errors="coerce")
+        if not pd.isna(stored_price) and stored_price > 0:
+            precio_venta = float(stored_price)
+    input_columns = st.columns(3 if tipo == "producto_final" else 2)
+    yield_col, unit_col = input_columns[:2]
     with yield_col:
         rendimiento = st.number_input(
             "Rendimiento del producto final",
@@ -7848,6 +8178,16 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
             index=allowed_units.index(unit_default_value),
             key=f"costeo_unidad_{key}",
         )
+    if tipo == "producto_final":
+        with input_columns[2]:
+            precio_venta = st.number_input(
+                "Precio de venta por unidad",
+                min_value=0.0,
+                value=precio_venta,
+                step=1.0,
+                format="%.2f",
+                key=f"costeo_precio_venta_{key}",
+            )
 
     ingredient_labels = [""] + list(ingredient_options)
     ingredient_df = st.data_editor(
@@ -7875,12 +8215,25 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
         ingredient_df, ingredient_options
     )
     if ingredients and not errors:
-        result_col1, result_col2 = st.columns(2)
-        result_col1.metric("Costo total del lote", money(total_cost))
-        result_col2.metric(
-            f"Costo por {unidad_rendimiento}",
-            money(total_cost / rendimiento),
-        )
+        if tipo == "producto_final":
+            result_col1, result_col2, result_col3, result_col4 = st.columns(4)
+            result_col1.metric("Costo total del lote", money(total_cost))
+            unit_cost = total_cost / rendimiento
+            result_col2.metric(f"Costo por {unidad_rendimiento}", money(unit_cost))
+            result_col3.metric("Precio de venta", money(precio_venta))
+            profit = precio_venta - unit_cost
+            margin = profit / precio_venta if precio_venta > 0 else 0
+            result_col4.metric(
+                "Utilidad bruta / margen",
+                f"{money(profit)} / {margin:.1%}" if precio_venta > 0 else "Captura precio",
+            )
+        else:
+            result_col1, result_col2 = st.columns(2)
+            result_col1.metric("Costo total del lote", money(total_cost))
+            result_col2.metric(
+                f"Costo por {unidad_rendimiento}",
+                money(total_cost / rendimiento),
+            )
     if st.button(
         "Guardar costeo e histórico",
         type="primary",
@@ -7902,6 +8255,7 @@ def render_costing_editor(tipo, categoria, producto, unidad_default, ingredient_
                 ingredients,
                 total_cost,
                 history,
+                precio_venta,
             )
             if sync_error:
                 st.warning(
@@ -7940,13 +8294,17 @@ def render_costeo_productos_finales(purchases, history):
     st.subheader("Costeo de productos finales")
     st.caption(
         "Selecciona ingredientes comprados o preparados ya costeados. Puedes agregar variantes "
-        "con el nombre que usan en el menú; los rendimientos se expresan en piezas, porciones o litros."
+        "con el nombre que usan en el menú. Cada tabla resume el último costeo y conserva el "
+        "precio configurado en el catálogo como sugerencia; los rendimientos se expresan en piezas o porciones."
     )
     ingredient_options = costing_ingredient_options(
         purchases, history, include_preparations=True
     )
+    menu_prices = costing_menu_prices()
     for index, (category, config) in enumerate(COSTING_PRODUCT_GROUPS.items()):
         with st.expander(category, expanded=index == 0):
+            render_costing_final_table(category, config, history, menu_prices)
+            st.markdown("#### Actualizar costeo")
             existing_names = history.loc[
                 history["tipo"].astype(str).eq("producto_final")
                 & history["categoria"].astype(str).eq(category),
@@ -7976,6 +8334,7 @@ def render_costeo_productos_finales(purchases, history):
                 ingredient_options,
                 history,
                 f"final_{slug(category)}_{slug(product)}",
+                costing_suggested_sale_price(product, menu_prices),
             )
 
 def render_costeo():
