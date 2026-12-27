@@ -5604,6 +5604,111 @@ def calculate_prepared_demand(component_sales, recipes):
         demand["cantidad"] = demand["cantidad"].round(3)
     return demand, missing
 
+def build_weekly_production_reconciliation(
+    week_start,
+    component_sales,
+    recipes,
+    production,
+    inventory,
+):
+    week_end = week_start + timedelta(days=6)
+    week_sales = filter_kyte_by_dates(component_sales, week_start, week_end)
+    demand, missing = calculate_prepared_demand(week_sales, recipes)
+    demand_by_prepared = (
+        demand.set_index("insumo_preparado")["cantidad"].to_dict()
+        if not demand.empty
+        else {}
+    )
+
+    production_by_date = {}
+    if not production.empty:
+        production_by_date = {
+            row["fecha"]: row
+            for _, row in production.iterrows()
+            if isinstance(row["fecha"], date) and week_start <= row["fecha"] <= week_end
+        }
+    inventory_by_date = {}
+    if not inventory.empty:
+        inventory_by_date = {
+            row["fecha"]: row
+            for _, row in inventory.iterrows()
+            if isinstance(row["fecha"], date)
+        }
+
+    opening_inventory = inventory_by_date.get(week_start)
+    closing_inventory = inventory_by_date.get(week_end)
+    rows = []
+    for item in PRODUCTION_ITEMS:
+        product = item["producto"]
+        unit = item["unidad"]
+        production_column = production_column_for_item(item)
+        opening_column = inventory_column_for_item(item, INVENTORY_STAGES[0])
+        closing_column = inventory_column_for_item(item, INVENTORY_STAGES[1])
+        opening = (
+            pd.to_numeric(pd.Series([opening_inventory.get(opening_column)]), errors="coerce").iloc[0]
+            if opening_inventory is not None else float("nan")
+        )
+        closing = (
+            pd.to_numeric(pd.Series([closing_inventory.get(closing_column)]), errors="coerce").iloc[0]
+            if closing_inventory is not None else float("nan")
+        )
+
+        production_values = []
+        missing_production_dates = []
+        for day_offset in range(7):
+            production_date = week_start + timedelta(days=day_offset)
+            production_record = production_by_date.get(production_date)
+            value = (
+                pd.to_numeric(
+                    pd.Series([production_record.get(production_column)]),
+                    errors="coerce",
+                ).iloc[0]
+                if production_record is not None
+                else float("nan")
+            )
+            if pd.isna(value):
+                missing_production_dates.append(production_date)
+            else:
+                production_values.append(float(value))
+
+        production_total = sum(production_values) if production_values else float("nan")
+        expected = float(demand_by_prepared.get(product, 0))
+        complete = (
+            pd.notna(opening)
+            and pd.notna(closing)
+            and not missing_production_dates
+        )
+        actual = float(opening) + production_total - float(closing) if complete else float("nan")
+        variance = actual - expected if complete else float("nan")
+        variance_percent = variance / expected if complete and expected else float("nan")
+
+        status = []
+        if pd.isna(opening):
+            status.append("Falta inventario inicial del lunes")
+        if pd.isna(closing):
+            status.append("Falta inventario final del domingo")
+        if missing_production_dates:
+            missing_labels = ", ".join(
+                production_date.strftime("%d/%m")
+                for production_date in missing_production_dates
+            )
+            status.append(f"Falta producción: {missing_labels}")
+
+        rows.append({
+            "Preparado": product,
+            "Unidad": unit,
+            "Consumo teórico por ventas": expected,
+            "Inventario inicial": opening,
+            "Producción registrada": production_total,
+            "Inventario final": closing,
+            "Consumo real estimado": actual,
+            "Diferencia real - teórico": variance,
+            "Diferencia porcentual": variance_percent,
+            "Estado": "Completo" if not status else "; ".join(status),
+        })
+
+    return pd.DataFrame(rows), demand, missing
+
 def render_kyte_recipe_editor():
     with st.expander("Revisar o editar catálogo de gramajes"):
         st.caption(
@@ -5791,7 +5896,7 @@ def purchase_supplier_chart_label(row):
         return detail
     return supplier or "Sin proveedor"
 
-def render_analytics():
+def render_analytics_sales():
     st.markdown('<div class="section-title">Analytics de Kyte</div>', unsafe_allow_html=True)
     uploaded_file = st.file_uploader(
         "Usar otro CSV de ventas (opcional; reemplaza la carga automática)",
@@ -6342,6 +6447,159 @@ def render_analytics():
         )
         st.dataframe(missing, width="stretch", hide_index=True)
     render_kyte_recipe_editor()
+
+def render_weekly_production_reconciliation():
+    st.markdown("### Producción vs ventas")
+    st.caption(
+        "Compara el consumo teórico de las recetas con el consumo inferido por "
+        "inventario inicial + producción registrada − inventario final."
+    )
+    uploaded_file = st.file_uploader(
+        "Usar otro CSV de ventas (opcional)",
+        type=["csv"],
+        help="Este archivo reemplaza la fuente automática solo para este análisis.",
+        key="weekly_reconciliation_sales_upload",
+    )
+    sales, components, errors, filename, modified_time, error, source_warning = (
+        load_kyte_analysis_data(uploaded_file)
+    )
+    if error:
+        st.error(error)
+        st.caption(
+            "Carga un CSV de ventas o configura la fuente automática de Kyte. "
+            "La comparación requiere ventas interpretables, recetas, producción e inventario."
+        )
+        return
+    if source_warning:
+        st.warning(source_warning)
+    st.caption(
+        f"Fuente: {filename}"
+        + (f" · Actualizado en Drive: {modified_time}" if modified_time else "")
+    )
+    if errors:
+        st.warning(f"{len(errors)} filas o descripciones de ventas necesitan revisión.")
+    if sales.empty or components.empty:
+        st.info("El archivo no contiene ventas interpretables para comparar.")
+        return
+
+    week_starts = sorted({
+        sale_date - timedelta(days=sale_date.weekday())
+        for sale_date in sales["fecha"]
+        if isinstance(sale_date, date)
+    })
+    if not week_starts:
+        st.info("No se encontraron fechas válidas para seleccionar una semana.")
+        return
+    week_start = st.selectbox(
+        "Semana (lunes a domingo)",
+        options=week_starts,
+        index=len(week_starts) - 1,
+        format_func=lambda value: (
+            f"{value.strftime('%d/%m/%Y')}–"
+            f"{(value + timedelta(days=6)).strftime('%d/%m/%Y')}"
+        ),
+        key="weekly_reconciliation_week",
+    )
+    week_end = week_start + timedelta(days=6)
+    st.caption(
+        "Para cerrar la comparación deben existir inventario inicial del lunes, "
+        "inventario final del domingo y cantidades de producción capturadas para cada día."
+    )
+    recipes = load_kyte_recipes()
+    production, production_error = load_production()
+    inventory, inventory_error = load_inventory()
+    if production_error:
+        st.warning(
+            f"No se pudo leer toda la producción de Google Sheets; "
+            f"se usan los registros disponibles: {production_error}"
+        )
+    if inventory_error:
+        st.warning(
+            f"No se pudo leer todo el inventario de Google Sheets; "
+            f"se usan los registros disponibles: {inventory_error}"
+        )
+
+    comparison, demand, missing = build_weekly_production_reconciliation(
+        week_start,
+        components,
+        recipes,
+        production,
+        inventory,
+    )
+    st.caption(
+        f"Semana analizada: {week_start.strftime('%d/%m/%Y')}–"
+        f"{week_end.strftime('%d/%m/%Y')}"
+    )
+    complete_rows = comparison[comparison["Estado"] == "Completo"]
+    excess_rows = complete_rows[
+        complete_rows["Diferencia real - teórico"] > 0.001
+    ]
+    metric_columns = st.columns(3)
+    metric_columns[0].metric("Preparados comparables", len(complete_rows))
+    metric_columns[1].metric("Con consumo superior a receta", len(excess_rows))
+    metric_columns[2].metric(
+        "Productos vendidos sin receta",
+        int(missing["producto_final"].nunique()) if not missing.empty else 0,
+    )
+
+    if not complete_rows.empty:
+        chart_data = complete_rows.set_index("Preparado")[
+            ["Consumo teórico por ventas", "Consumo real estimado"]
+        ]
+        st.subheader("Consumo teórico vs consumo real estimado")
+        st.bar_chart(chart_data)
+    else:
+        st.info(
+            "Aún no hay preparados con todos los datos necesarios. "
+            "Completa los registros de producción diarios y el inventario de apertura/cierre."
+        )
+
+    st.subheader("Conciliación semanal por preparado")
+    st.dataframe(
+        comparison,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            column: st.column_config.NumberColumn(
+                column,
+                format="%.3f",
+            )
+            for column in [
+                "Consumo teórico por ventas",
+                "Inventario inicial",
+                "Producción registrada",
+                "Inventario final",
+                "Consumo real estimado",
+                "Diferencia real - teórico",
+            ]
+        } | {
+            "Diferencia porcentual": st.column_config.NumberColumn(
+                "Diferencia porcentual",
+                format="percent",
+            ),
+        },
+    )
+    if not excess_rows.empty:
+        st.warning(
+            "Hay preparados cuyo consumo inferido supera el consumo esperado por receta. "
+            "Es una señal para revisar porcionado, mermas, registros y movimientos de inventario; "
+            "por sí sola no identifica la causa."
+        )
+    if not missing.empty:
+        st.warning(
+            "Hay productos vendidos sin receta completa o con unidades incompatibles; "
+            "no se inventa su consumo teórico."
+        )
+        st.dataframe(missing, width="stretch", hide_index=True)
+
+def render_analytics():
+    sales_tab, reconciliation_tab = st.tabs(
+        ["Ventas y gastos", "Producción vs ventas"]
+    )
+    with sales_tab:
+        render_analytics_sales()
+    with reconciliation_tab:
+        render_weekly_production_reconciliation()
 
 def render_produccion_sugerida():
     st.markdown('<div class="section-title">Producción sugerida</div>', unsafe_allow_html=True)

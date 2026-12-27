@@ -65,6 +65,8 @@ Analytics y Producción sugerida leen el único archivo `.csv` de la [carpeta de
 
 El CSV debe incluir una columna de fecha y `Items Description`. La app muestra un error si no encuentra exactamente un CSV, no puede leer la carpeta, o faltan esas columnas. Interpreta líneas como `1xFlauta - Pollo` y separa los productos y componentes de combos para el análisis. El catálogo inicial solo incorpora los gramajes que se alcanzan a leer en la imagen compartida; faltantes como agua y productos sin receta se reportan y no reciben estimaciones inventadas. Completa o corrige recetas desde **Revisar o editar catálogo de gramajes**. Producción sugerida muestra la demanda estimada de los últimos siete días, el promedio diario de los últimos catorce días y la producción registrada para compararlos.
 
+Analytics incluye **Producción vs ventas**, una conciliación semanal del consumo teórico según recetas contra el consumo inferido de inventario inicial + producción - inventario final. Para que un preparado se marque completo, requiere inventario del lunes y domingo y producción registrada para cada día de la semana; los datos faltantes se señalan y no se asumen como cero.
+
 En Streamlit Community Cloud, abre **App settings → Secrets** y configura ambas secciones. Usa los valores de una llave de cuenta de servicio nueva; no guardes la llave en el repositorio ni la compartas por chat.
 
 ```toml
