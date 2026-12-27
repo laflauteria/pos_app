@@ -1259,7 +1259,7 @@ def load_purchase_evidence_for_telegram(purchase_date, turno=FIRST_SHIFT):
     except ValueError as error:
         return [], f"Drive devolvió una respuesta inválida: {error}"
 
-def filter_cash_purchases_for_cut(purchases, purchase_date, turno):
+def filter_purchases_for_cut(purchases, purchase_date, turno, payment_method):
     purchase_date = pd.to_datetime(purchase_date, errors="coerce")
     if pd.isna(purchase_date):
         return purchases.iloc[0:0].copy()
@@ -1270,10 +1270,18 @@ def filter_cash_purchases_for_cut(purchases, purchase_date, turno):
     ]
     return purchases_for_cut[
         purchases_for_cut["forma_pago"].astype(str).str.strip().str.casefold()
-        == "caja registradora".casefold()
+        == str(payment_method).strip().casefold()
     ].copy()
 
-def summarize_cash_purchases_by_supplier(purchases):
+def filter_cash_purchases_for_cut(purchases, purchase_date, turno):
+    return filter_purchases_for_cut(
+        purchases,
+        purchase_date,
+        turno,
+        "Caja registradora",
+    )
+
+def summarize_purchases_by_supplier(purchases):
     if purchases.empty:
         return []
 
@@ -1295,26 +1303,39 @@ def summarize_cash_purchases_by_supplier(purchases):
         })
     return details
 
-def cash_cut_purchase_details(row):
-    snapshot = row.get("detalle_compras_caja")
+def purchase_supplier_details_for_cut(row, snapshot_column, payment_method):
+    snapshot = row.get(snapshot_column)
     if snapshot is not None and not pd.isna(snapshot) and str(snapshot).strip():
         details = json.loads(str(snapshot))
-        if not isinstance(details, list):
-            raise ValueError("El detalle de compras guardado en el corte no es válido.")
-        if not all(isinstance(item, dict) for item in details):
-            raise ValueError("El detalle de compras guardado en el corte no es válido.")
+        if not isinstance(details, list) or not all(isinstance(item, dict) for item in details):
+            raise ValueError(f"El detalle de compras {payment_method} guardado en el corte no es válido.")
         if not details or all("proveedor" in item for item in details):
             return details
 
     purchase_date = pd.to_datetime(row.get("fecha_corte"), errors="coerce")
     if pd.isna(purchase_date):
         return []
-    purchases = filter_cash_purchases_for_cut(
+    purchases = filter_purchases_for_cut(
         load_purchases(),
         purchase_date.date(),
         row.get("turno", FIRST_SHIFT),
+        payment_method,
     )
-    return summarize_cash_purchases_by_supplier(purchases)
+    return summarize_purchases_by_supplier(purchases)
+
+def cash_cut_purchase_details(row):
+    return purchase_supplier_details_for_cut(
+        row,
+        "detalle_compras_caja",
+        "Caja registradora",
+    )
+
+def surtido_purchase_details_for_cut(row):
+    return purchase_supplier_details_for_cut(
+        row,
+        "detalle_compras_surtido",
+        "Surtido",
+    )
 
 def cash_cut_paid_expense(row):
     value = row.get("compras_caja_registradora")
@@ -1493,6 +1514,11 @@ def format_cash_cut_telegram_message(row, purchase_details=None):
 
     if purchase_details is None:
         purchase_details = cash_cut_purchase_details(row)
+    surtido_details = surtido_purchase_details_for_cut(row)
+    surtido_total = sum(
+        float(purchase.get("precio_total", 0) or 0)
+        for purchase in surtido_details
+    )
 
     fecha = str(row.get("fecha_corte", ""))
     venta_total = amount("venta_total")
@@ -1544,6 +1570,20 @@ def format_cash_cut_telegram_message(row, purchase_details=None):
     note_text = note[:500] if note and note.lower() != "nan" else "Sin nota"
     lines.append(f"Nota: {note_text}")
     lines.extend(["-" * 30, *cash_cut_daily_report_lines(row), "-" * 30])
+    lines.extend([
+        "-" * 30,
+        "GASTOS TIPO SURTIDO",
+        f"Total de gastos tipo Surtido: {money_integer(surtido_total)}",
+    ])
+    if surtido_details:
+        for purchase in surtido_details:
+            lines.append(
+                f"  - {purchase.get('proveedor', 'Proveedor')}: "
+                f"{money_integer(purchase.get('precio_total', 0))}"
+            )
+    else:
+        lines.append("  Sin gastos tipo Surtido.")
+    lines.append("-" * 30)
     return "\n".join(lines)
 
 def send_telegram_photos(photos, bot_token, chat_id, caption=None):
@@ -1971,7 +2011,8 @@ def load_cash_cuts():
         "corte_id", "fecha_corte", "turno", "fecha_hora", "empleado", "colaborador",
         "dinero_inicial", "venta_total", "venta_efectivo", "venta_transferencia",
         "venta_tarjeta", "venta_terminal", "gastos_caja", "compras_caja_registradora",
-        "compras_registradas_turno", "detalle_compras_caja", "resumen_registros_dia",
+        "compras_registradas_turno", "detalle_compras_caja", "detalle_compras_surtido",
+        "resumen_registros_dia",
         "efectivo_esperado", "efectivo_contado", "sobrante_faltante", "nota",
         "sincronizado_gsheets", "telegram_estado",
     ]
@@ -6460,7 +6501,14 @@ def render_corte_caja(empleado):
         compras_dia["turno"].apply(normalize_shift) == normalize_shift(turno_corte)
     ].copy()
     compras_caja = filter_cash_purchases_for_cut(compras, fecha_corte, turno_corte)
-    purchase_details = summarize_cash_purchases_by_supplier(compras_caja)
+    purchase_details = summarize_purchases_by_supplier(compras_caja)
+    compras_surtido = filter_purchases_for_cut(
+        compras,
+        fecha_corte,
+        turno_corte,
+        "Surtido",
+    )
+    surtido_details = summarize_purchases_by_supplier(compras_surtido)
     compras_caja_registradora = int(
         round(float(pd.to_numeric(compras_caja["precio_total"], errors="coerce").fillna(0).sum()))
     )
@@ -6578,6 +6626,7 @@ def render_corte_caja(empleado):
             "compras_caja_registradora": compras_caja_registradora,
             "compras_registradas_turno": len(compras_dia),
             "detalle_compras_caja": json.dumps(purchase_details, ensure_ascii=False),
+            "detalle_compras_surtido": json.dumps(surtido_details, ensure_ascii=False),
             "efectivo_esperado": efectivo_esperado,
             "efectivo_contado": efectivo_contado,
             "sobrante_faltante": sobrante_faltante,
