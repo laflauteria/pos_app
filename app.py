@@ -6482,24 +6482,26 @@ def render_weekly_production_reconciliation():
         st.info("El archivo no contiene ventas interpretables para comparar.")
         return
 
-    week_starts = sorted({
-        sale_date - timedelta(days=sale_date.weekday())
-        for sale_date in sales["fecha"]
+    sale_dates = [
+        sale_date for sale_date in sales["fecha"]
         if isinstance(sale_date, date)
-    })
-    if not week_starts:
+    ]
+    if not sale_dates:
         st.info("No se encontraron fechas válidas para seleccionar una semana.")
         return
-    week_start = st.selectbox(
-        "Semana (lunes a domingo)",
-        options=week_starts,
-        index=len(week_starts) - 1,
-        format_func=lambda value: (
-            f"{value.strftime('%d/%m/%Y')}–"
-            f"{(value + timedelta(days=6)).strftime('%d/%m/%Y')}"
-        ),
-        key="weekly_reconciliation_week",
+    first_week_start = min(sale_dates)
+    first_week_start -= timedelta(days=first_week_start.weekday())
+    last_week_start = max(sale_dates)
+    last_week_start -= timedelta(days=last_week_start.weekday())
+    selected_week_date = st.date_input(
+        "Fecha de la semana (se analizará de lunes a domingo)",
+        value=last_week_start,
+        min_value=first_week_start,
+        max_value=last_week_start + timedelta(days=6),
+        help="Elige cualquier fecha de la semana; el análisis la ajusta al lunes correspondiente.",
+        key="weekly_reconciliation_week_date",
     )
+    week_start = selected_week_date - timedelta(days=selected_week_date.weekday())
     week_end = week_start + timedelta(days=6)
     st.caption(
         "Para cerrar la comparación deben existir inventario inicial del lunes, "
