@@ -67,6 +67,8 @@ El CSV debe incluir una columna de fecha y `Items Description`. La app muestra u
 
 Analytics incluye **Producción vs ventas**, una conciliación semanal del consumo teórico según recetas contra el consumo inferido de inventario inicial + producción - inventario final. El selector horizontal muestra los nombres **Ventas y gastos** y **Producción vs ventas**. El calendario permite elegir cualquier fecha del periodo disponible y la ajusta al lunes de esa semana, incluso cuando no hubo ventas registradas. Para que un preparado se marque completo, requiere inventario del lunes y domingo y producción registrada para cada día de la semana; los datos faltantes se señalan y no se asumen como cero.
 
+El catálogo de gramajes compartido se puede editar al final de **Producción vs ventas**. Los demás análisis de Analytics y **Producción sugerida** usan esos mismos gramajes guardados.
+
 La carga automática de Drive prioriza el CSV con la fecha final más reciente en su nombre (por ejemplo, `Sales_20260607_20261229.csv`), no solo su fecha de modificación. Usa **Actualizar CSV de ventas desde Drive** para volver a buscarlo inmediatamente; de lo contrario, la carga cacheada puede tardar hasta cinco minutos en actualizarse.
 
 En Streamlit Community Cloud, abre **App settings → Secrets** y configura ambas secciones. Usa los valores de una llave de cuenta de servicio nueva; no guardes la llave en el repositorio ni la compartas por chat.

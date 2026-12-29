@@ -3096,11 +3096,6 @@ def load_kyte_recipes():
             & dataframe["insumo_preparado"].apply(normalize_kyte_text).eq(ingredient_key)
         ].tolist()
         if matching:
-            keep_index = matching[0]
-            dataframe.loc[keep_index, ["cantidad_por_unidad", "unidad_consumo"]] = [
-                recipe["cantidad_por_unidad"],
-                recipe["unidad_consumo"],
-            ]
             if len(matching) > 1:
                 dataframe = dataframe.drop(index=matching[1:])
         else:
@@ -5753,12 +5748,15 @@ def build_weekly_production_reconciliation(
 
     return pd.DataFrame(rows), demand, missing, detail
 
-def render_kyte_recipe_editor():
-    with st.expander("Revisar o editar catálogo de gramajes"):
+def render_kyte_recipe_editor(expanded=False):
+    with st.expander(
+        "Gramajes considerados por producto (catálogo compartido)",
+        expanded=expanded,
+    ):
         st.caption(
-            "El catálogo separa el queso Durangueño de las flautas del queso manchego de los "
-            "demás platillos e incluye las recetas indicadas para enchiladas suizas, quesabirrias "
-            "y enfrijoladas. Guarda el catálogo para sincronizar estos cambios con Google Sheets."
+            "Estos gramajes se usan en Analytics y Producción sugerida. Edita el preparado, "
+            "la cantidad por producto y la unidad; al guardar, los análisis vuelven a calcularse "
+            "con el catálogo compartido."
         )
         if "kyte_recipe_status" in st.session_state:
             status_type, status_message = st.session_state.pop("kyte_recipe_status")
@@ -6513,6 +6511,7 @@ def render_weekly_production_reconciliation():
             "Carga un CSV de ventas o configura la fuente automática de Kyte. "
             "La comparación requiere ventas interpretables, recetas, producción e inventario."
         )
+        render_kyte_recipe_editor(expanded=True)
         return
     if source_warning:
         st.warning(source_warning)
@@ -6524,6 +6523,7 @@ def render_weekly_production_reconciliation():
         st.warning(f"{len(errors)} filas o descripciones de ventas necesitan revisión.")
     if sales.empty or components.empty:
         st.info("El archivo no contiene ventas interpretables para comparar.")
+        render_kyte_recipe_editor(expanded=True)
         return
 
     sale_dates = [
@@ -6532,6 +6532,7 @@ def render_weekly_production_reconciliation():
     ]
     if not sale_dates:
         st.info("No se encontraron fechas válidas para seleccionar una semana.")
+        render_kyte_recipe_editor(expanded=True)
         return
     first_week_start = min(sale_dates)
     first_week_start -= timedelta(days=first_week_start.weekday())
@@ -6601,6 +6602,20 @@ def render_weekly_production_reconciliation():
         )
 
     st.subheader("Conciliación semanal por preparado")
+    comparison = comparison[
+        [
+            "Preparado",
+            "Unidad",
+            "Inventario inicial",
+            "Producción registrada",
+            "Inventario final",
+            "Consumo real estimado",
+            "Consumo teórico por ventas",
+            "Diferencia real - teórico",
+            "Diferencia porcentual",
+            "Estado",
+        ]
+    ]
     st.dataframe(
         comparison,
         width="stretch",
@@ -6679,6 +6694,7 @@ def render_weekly_production_reconciliation():
             "no se inventa su consumo teórico."
         )
         st.dataframe(missing, width="stretch", hide_index=True)
+    render_kyte_recipe_editor(expanded=True)
 
 def render_analytics():
     if st.button(
