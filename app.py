@@ -424,6 +424,7 @@ def load_products(include_inactive=False):
         "nombre": "",
         "categoria": "GENERAL",
         "precio": 0,
+        "costo_produccion": None,
         "tipo": "simple",
         "icono": "🍽️",
         "image_url": "",
@@ -445,6 +446,13 @@ def load_products(include_inactive=False):
         df["image_url"] = ""
     df["image_url"] = df["image_url"].fillna("").astype(str)
     df["precio"] = pd.to_numeric(df["precio"], errors="coerce").fillna(0)
+    if "costo_produccion" not in df.columns:
+        df["costo_produccion"] = df["precio"] * 0.5
+    else:
+        df["costo_produccion"] = pd.to_numeric(
+            df["costo_produccion"],
+            errors="coerce",
+        ).fillna(df["precio"] * 0.5)
     df["requiere_modificador"] = df["requiere_modificador"].apply(normalize_bool)
     df["precio_variable"] = df["precio_variable"].apply(normalize_bool)
     df["activo"] = df["activo"].apply(normalize_bool)
@@ -464,6 +472,13 @@ def save_products_config(df):
     df["nombre"] = df["nombre"].astype(str).str.strip()
     df["categoria"] = df["categoria"].astype(str).str.strip().str.upper()
     df["precio"] = pd.to_numeric(df["precio"], errors="coerce").fillna(0)
+    if "costo_produccion" not in df.columns:
+        df["costo_produccion"] = df["precio"] * 0.5
+    else:
+        df["costo_produccion"] = pd.to_numeric(
+            df["costo_produccion"],
+            errors="coerce",
+        ).fillna(df["precio"] * 0.5)
     if "image_url" not in df.columns:
         df["image_url"] = ""
     df["image_url"] = df["image_url"].fillna("").astype(str)
@@ -5735,6 +5750,103 @@ def filter_kyte_by_dates(dataframe, start_date, end_date):
         & (dataframe["fecha"] <= end_date)
     ].copy()
 
+def match_analytics_product(product_name, category, products):
+    normalized_name = normalize_kyte_text(product_name)
+    by_name = {
+        normalize_kyte_text(product["nombre"]): product
+        for product in products
+    }
+    if normalized_name in by_name:
+        return by_name[normalized_name]
+
+    product_id_by_category = {
+        "flautas individuales": "flauta",
+        "aguas": "agua",
+        "refrescos": "refresco",
+        "bolis": "bolis",
+        "cafes": "cafe",
+        "combos": "combo",
+    }
+    product_id = product_id_by_category.get(normalize_kyte_text(category))
+    if product_id:
+        return next(
+            (
+                product for product in products
+                if str(product.get("producto_id", "")).strip() == product_id
+            ),
+            None,
+        )
+    return None
+
+def build_product_profit_report(period_sales, products):
+    columns = [
+        "Producto vendido",
+        "Producto del diccionario",
+        "Unidades vendidas",
+        "Precio final al consumidor",
+        "Costo de producción",
+        "Utilidad unitaria",
+        "Venta estimada",
+        "Costo total estimado",
+        "Utilidad total estimada",
+        "Margen bruto",
+    ]
+    if period_sales.empty:
+        return pd.DataFrame(columns=columns)
+
+    sold_products = (
+        period_sales.groupby(
+            ["producto_final", "categoria"],
+            as_index=False,
+            dropna=False,
+        )["cantidad"]
+        .sum()
+        .rename(columns={
+            "producto_final": "Producto vendido",
+            "categoria": "categoria",
+            "cantidad": "Unidades vendidas",
+        })
+    )
+    rows = []
+    for _, sale in sold_products.iterrows():
+        product = match_analytics_product(
+            sale["Producto vendido"],
+            sale["categoria"],
+            products,
+        )
+        units = float(sale["Unidades vendidas"])
+        price = (
+            float(product.get("precio", 0))
+            if product is not None
+            else float("nan")
+        )
+        production_cost = (
+            float(product.get("costo_produccion", price * 0.5))
+            if product is not None
+            else float("nan")
+        )
+        valid_price = pd.notna(price) and price > 0
+        valid_cost = pd.notna(production_cost) and production_cost >= 0
+        unit_profit = price - production_cost if valid_price and valid_cost else float("nan")
+        estimated_sales = units * price if valid_price else float("nan")
+        estimated_cost = units * production_cost if valid_price and valid_cost else float("nan")
+        total_profit = units * unit_profit if valid_price and valid_cost else float("nan")
+        rows.append({
+            "Producto vendido": sale["Producto vendido"],
+            "Producto del diccionario": (
+                product["nombre"] if product is not None else "Sin configurar"
+            ),
+            "Unidades vendidas": units,
+            "Precio final al consumidor": price,
+            "Costo de producción": production_cost,
+            "Utilidad unitaria": unit_profit,
+            "Venta estimada": estimated_sales,
+            "Costo total estimado": estimated_cost,
+            "Utilidad total estimada": total_profit,
+            "Margen bruto": unit_profit / price if valid_price and valid_cost else float("nan"),
+        })
+    return pd.DataFrame(rows, columns=columns)
+
 def normalize_recipe_unit(unit):
     normalized = normalize_kyte_text(unit)
     if normalized in ("l", "lt", "litro", "litros"):
@@ -7122,14 +7234,244 @@ def render_analytics():
 
     selected_analytics_section = st.radio(
         "Sección de Analytics",
-        ["Ventas y gastos", "Producción vs ventas"],
+        ["Ventas y gastos", "Producción vs ventas", "Utilidad por producto"],
         horizontal=True,
         key="analytics_section",
     )
     if selected_analytics_section == "Ventas y gastos":
         render_analytics_sales()
-    else:
+    elif selected_analytics_section == "Producción vs ventas":
         render_weekly_production_reconciliation()
+    else:
+        render_product_profit_analytics()
+
+def render_product_profit_catalog():
+    products = pd.DataFrame(load_products(include_inactive=True))
+    if products.empty:
+        st.info("Agrega productos al diccionario antes de configurar sus costos.")
+        return
+
+    st.caption(
+        "El catálogo de productos inicia con costo de producción igual al 50% del precio "
+        "final. Ajusta el costo o el precio aquí; los cambios se guardan en el diccionario "
+        "y actualizan el análisis. Al asignar precio a un producto nuevo sin costo, se "
+        "propone automáticamente un costo del 50%, que también puedes editar."
+    )
+    editor_data = products[
+        ["producto_id", "nombre", "precio", "costo_produccion"]
+    ].rename(columns={
+        "producto_id": "ID",
+        "nombre": "Producto",
+        "precio": "Precio final al consumidor",
+        "costo_produccion": "Costo de producción",
+    })
+    edited = st.data_editor(
+        editor_data,
+        width="stretch",
+        hide_index=True,
+        disabled=["ID", "Producto"],
+        column_config={
+            "Precio final al consumidor": st.column_config.NumberColumn(
+                min_value=0.0,
+                step=1.0,
+                format="$%.2f",
+            ),
+            "Costo de producción": st.column_config.NumberColumn(
+                min_value=0.0,
+                step=1.0,
+                format="$%.2f",
+            ),
+        },
+        key="analytics_product_profit_catalog",
+    )
+    if st.button("Guardar catálogo de precios y costos", key="save_analytics_profit_catalog"):
+        edited["Precio final al consumidor"] = pd.to_numeric(
+            edited["Precio final al consumidor"],
+            errors="coerce",
+        )
+        edited["Costo de producción"] = pd.to_numeric(
+            edited["Costo de producción"],
+            errors="coerce",
+        )
+        if (
+            edited[["Precio final al consumidor", "Costo de producción"]]
+            .isna()
+            .any()
+            .any()
+            or (edited[["Precio final al consumidor", "Costo de producción"]] < 0)
+            .any()
+            .any()
+        ):
+            st.error("El precio y el costo deben ser números iguales o mayores que cero.")
+            return
+
+        updated = products.set_index("producto_id")
+        original = updated.copy()
+        for _, row in edited.iterrows():
+            product_id = row["ID"]
+            price = row["Precio final al consumidor"]
+            production_cost = row["Costo de producción"]
+            if (
+                original.loc[product_id, "precio"] == 0
+                and original.loc[product_id, "costo_produccion"] == 0
+                and price > 0
+                and production_cost == 0
+            ):
+                production_cost = price * 0.5
+            updated.loc[product_id, "precio"] = price
+            updated.loc[product_id, "costo_produccion"] = production_cost
+        save_products_config(updated.reset_index())
+        st.success("Catálogo guardado; la utilidad se calcula con estos valores.")
+        st.rerun()
+
+def render_product_profit_analytics():
+    st.markdown('<div class="section-title">Utilidad por producto</div>', unsafe_allow_html=True)
+    render_product_profit_catalog()
+    uploaded_file = st.file_uploader(
+        "Usar otro CSV de ventas (opcional; reemplaza la carga automática)",
+        type=["csv"],
+        key="kyte_profit_sales_upload",
+    )
+    sales, _, errors, filename, modified_time, error, source_warning = (
+        load_kyte_analysis_data(uploaded_file)
+    )
+    if error:
+        st.error(error)
+        return
+    if source_warning:
+        st.warning(source_warning)
+    st.caption(
+        f"Ventas de {filename}"
+        + (f" · Actualizado en Drive: {modified_time}" if modified_time else "")
+    )
+    if errors:
+        st.warning(f"Hay {len(errors)} filas o descripciones que necesitan revisión.")
+
+    if sales.empty:
+        st.info("El archivo no contiene productos de venta que se hayan podido interpretar.")
+        return
+
+    period = st.radio(
+        "Periodo de utilidad",
+        ["Últimos 7 días", "Últimos 30 días", "Fechas específicas"],
+        horizontal=True,
+        key="kyte_profit_period",
+    )
+    latest_sale_date = max(sales["fecha"])
+    if period == "Fechas específicas":
+        date_columns = st.columns(2)
+        start_date = date_columns[0].date_input(
+            "Fecha inicio",
+            value=latest_sale_date - timedelta(days=6),
+            key="kyte_profit_start",
+        )
+        end_date = date_columns[1].date_input(
+            "Fecha fin",
+            value=latest_sale_date,
+            key="kyte_profit_end",
+        )
+    else:
+        days = 7 if period == "Últimos 7 días" else 30
+        end_date = latest_sale_date
+        start_date = end_date - timedelta(days=days - 1)
+    if end_date < start_date:
+        st.warning("La fecha fin no puede ser menor que la fecha inicio.")
+        return
+
+    period_sales = filter_kyte_by_dates(sales, start_date, end_date)
+    st.caption(f"Mostrando {start_date:%d/%m/%Y}–{end_date:%d/%m/%Y}")
+    if period_sales.empty:
+        st.info("No hay ventas de Kyte en el periodo seleccionado.")
+        return
+
+    report = build_product_profit_report(
+        period_sales,
+        load_products(include_inactive=True),
+    )
+    calculable = report.dropna(subset=["Utilidad total estimada"])
+    estimated_sales = calculable["Venta estimada"].sum()
+    estimated_cost = calculable["Costo total estimado"].sum()
+    estimated_profit = calculable["Utilidad total estimada"].sum()
+    gross_margin = estimated_profit / estimated_sales if estimated_sales else 0
+    metric_columns = st.columns(4)
+    metric_columns[0].metric("Venta estimada", money(estimated_sales))
+    metric_columns[1].metric("Costo de producción", money(estimated_cost))
+    metric_columns[2].metric("Utilidad estimada", money(estimated_profit))
+    metric_columns[3].metric("Margen bruto", f"{gross_margin:.1%}")
+
+    not_calculable = report[report["Utilidad total estimada"].isna()]
+    if not not_calculable.empty:
+        st.warning(
+            "Los productos sin precio o costo en el diccionario no se incluyen en los totales. "
+            "Agrégalos al diccionario para capturar sus datos."
+        )
+        if st.button(
+            "Agregar productos sin configurar al diccionario",
+            key="add_unconfigured_profit_products",
+        ):
+            products = load_products(include_inactive=True)
+            known_names = {
+                normalize_kyte_text(product["nombre"])
+                for product in products
+            }
+            used_ids = {str(product["producto_id"]) for product in products}
+            new_products = []
+            for name in not_calculable["Producto vendido"].drop_duplicates():
+                normalized_name = normalize_kyte_text(name)
+                if normalized_name in known_names:
+                    continue
+                base_id = slug(name) or "producto"
+                product_id = base_id
+                suffix = 2
+                while product_id in used_ids:
+                    product_id = f"{base_id}_{suffix}"
+                    suffix += 1
+                used_ids.add(product_id)
+                known_names.add(normalized_name)
+                new_products.append({
+                    "producto_id": product_id,
+                    "nombre": str(name).strip(),
+                    "categoria": "GENERAL",
+                    "precio": 0.0,
+                    "costo_produccion": 0.0,
+                    "tipo": "simple",
+                    "icono": "🍽️",
+                    "image_url": "",
+                    "requiere_modificador": False,
+                    "precio_variable": False,
+                    "activo": False,
+                })
+            if new_products:
+                updated_products = pd.concat(
+                    [pd.DataFrame(products), pd.DataFrame(new_products)],
+                    ignore_index=True,
+                )
+                save_products_config(updated_products)
+                st.rerun()
+            st.info("Los productos ya existen en el diccionario.")
+        st.caption(
+            "Se agregan inactivos para no modificar el catálogo de venta del POS. "
+            "Captura su precio y costo en la tabla superior; el precio debe ser mayor que cero."
+        )
+    st.dataframe(
+        report,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Precio final al consumidor": st.column_config.NumberColumn(format="$%.2f"),
+            "Costo de producción": st.column_config.NumberColumn(format="$%.2f"),
+            "Utilidad unitaria": st.column_config.NumberColumn(format="$%.2f"),
+            "Venta estimada": st.column_config.NumberColumn(format="$%.2f"),
+            "Costo total estimado": st.column_config.NumberColumn(format="$%.2f"),
+            "Utilidad total estimada": st.column_config.NumberColumn(format="$%.2f"),
+            "Margen bruto": st.column_config.NumberColumn(format="percent"),
+        },
+    )
+    st.caption(
+        "La venta estimada usa el precio final del diccionario y las unidades del CSV; "
+        "no es el importe por producto registrado por Kyte. Para productos con precio variable, "
+        "el cálculo usa el precio base del catálogo."
+    )
 
 def render_produccion_sugerida():
     st.markdown('<div class="section-title">Producción sugerida</div>', unsafe_allow_html=True)
@@ -9205,6 +9547,13 @@ def open_new_product_dialog():
     nombre = st.text_input("Nombre del producto")
     categoria = st.text_input("Categoria", value="GENERAL")
     precio = st.number_input("Precio base", min_value=0.0, value=0.0, step=1.0)
+    costo_produccion = st.number_input(
+        "Costo de producción",
+        min_value=0.0,
+        value=float(precio) * 0.5,
+        step=1.0,
+        help="Se propone inicialmente como 50% del precio. Puedes ajustarlo.",
+    )
     tipo = st.selectbox(
         "Tipo",
         ["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"]
@@ -9223,6 +9572,7 @@ def open_new_product_dialog():
                 "nombre": nombre.strip(),
                 "categoria": categoria.strip().upper() if categoria.strip() else "GENERAL",
                 "precio": float(precio),
+                "costo_produccion": float(costo_produccion),
                 "tipo": tipo,
                 "icono": icono.strip() if icono.strip() else "🍽️",
                 "image_url": image_url.strip(),
@@ -9275,7 +9625,11 @@ def render_configuracion():
                         img_or_icon = p.get("icono", "🍽️") if not str(p.get("image_url","")) else "🖼️"
                         active_txt = "Activo" if normalize_bool(p.get("activo", True)) else "Inactivo"
                         st.markdown(f"**{img_or_icon} {p['nombre']}**  ")
-                        st.caption(f"{p['categoria']} | {money(p['precio'])} | Variantes: {vcount} | {active_txt}")
+                        st.caption(
+                            f"{p['categoria']} | Precio: {money(p['precio'])} | "
+                            f"Costo: {money(p['costo_produccion'])} | "
+                            f"Variantes: {vcount} | {active_txt}"
+                        )
                     with rowcols[1]:
                         if st.button("Abrir", key=f"open_cfg_{p['producto_id']}", width="stretch"):
                             st.session_state.config_selected_product_id = p["producto_id"]
@@ -9303,6 +9657,13 @@ def render_configuracion():
                             nombre = st.text_input("Product name", value=str(selected["nombre"]))
                             categoria = st.text_input("Category", value=str(selected["categoria"]))
                             precio = st.number_input("Precio", min_value=0.0, value=float(selected["precio"]), step=1.0)
+                            costo_produccion = st.number_input(
+                                "Costo de producción",
+                                min_value=0.0,
+                                value=float(selected["costo_produccion"]),
+                                step=1.0,
+                                help="Se propone inicialmente como 50% del precio. Puedes ajustarlo.",
+                            )
                             tipo = st.selectbox("Tipo", ["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"], index=["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"].index(str(selected["tipo"])) if str(selected["tipo"]) in ["simple", "agua", "refresco", "bolis", "combo", "flauta_individual", "pedido_flautas"] else 0)
                             icono = st.text_input("Icono", value=str(selected.get("icono", "🍽️")))
                             image_url = st.text_input("Imagen URL", value=str(selected.get("image_url", "")))
@@ -9314,6 +9675,7 @@ def render_configuracion():
                                     "nombre": nombre.strip(),
                                     "categoria": categoria.strip().upper() if categoria.strip() else "GENERAL",
                                     "precio": float(precio),
+                                    "costo_produccion": float(costo_produccion),
                                     "tipo": tipo,
                                     "icono": icono.strip() if icono.strip() else "🍽️",
                                     "image_url": image_url.strip(),
