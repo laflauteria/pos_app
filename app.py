@@ -5850,6 +5850,154 @@ def calculate_prepared_demand(component_sales, recipes):
     detail, missing = calculate_prepared_demand_detail(component_sales, recipes)
     return aggregate_prepared_demand(detail), missing
 
+PREPARED_PURCHASE_INGREDIENTS = {
+    "Pollo preparado": [
+        ("Pollo", ("pollo",)),
+    ],
+    "Birria": [
+        ("Carne de res", ("carne de res", "res")),
+    ],
+    "Tinga": [
+        ("Carne de cerdo/puerco", ("carne de cerdo", "carne de puerco", "cerdo", "puerco")),
+    ],
+    "Papa con chorizo": [
+        ("Papa", ("papa",)),
+        ("Chorizo", ("chorizo",)),
+    ],
+    "Cochinita pibil": [
+        ("Carne de cerdo/puerco", ("carne de cerdo", "carne de puerco", "cerdo", "puerco")),
+    ],
+}
+
+def format_short_spanish_date(value):
+    month = (
+        "ene", "feb", "mar", "abr", "may", "jun",
+        "jul", "ago", "sep", "oct", "nov", "dic",
+    )[value.month - 1]
+    return f"{value.day} {month}"
+
+def build_weekly_purchase_activity(week_start, production, purchases):
+    week_end = week_start + timedelta(days=6)
+    if purchases.empty:
+        week_purchases = pd.DataFrame(columns=PURCHASE_COLUMNS)
+    else:
+        week_purchases = purchases.copy()
+        if "fecha_compra" not in week_purchases.columns:
+            week_purchases["fecha_compra"] = pd.NaT
+        week_purchases["fecha_compra"] = pd.to_datetime(
+            week_purchases["fecha_compra"],
+            errors="coerce",
+        ).dt.date
+        week_purchases["cantidad"] = pd.to_numeric(
+            week_purchases.get("cantidad", 0),
+            errors="coerce",
+        )
+        week_purchases = week_purchases[
+            week_purchases["fecha_compra"].apply(
+                lambda value: isinstance(value, date)
+                and week_start <= value <= week_end
+            )
+        ].copy()
+
+    rows = []
+    for item in PRODUCTION_ITEMS:
+        prepared = item["producto"]
+        production_column = production_column_for_item(item)
+        produced_dates = set()
+        if not production.empty and production_column in production.columns:
+            for _, production_row in production.iterrows():
+                produced_date = production_row.get("fecha")
+                if not isinstance(produced_date, date) or not week_start <= produced_date <= week_end:
+                    continue
+                quantity = pd.to_numeric(
+                    pd.Series([production_row.get(production_column)]),
+                    errors="coerce",
+                ).iloc[0]
+                if pd.notna(quantity) and quantity > 0:
+                    produced_dates.add(produced_date)
+
+        ingredient_groups = PREPARED_PURCHASE_INGREDIENTS.get(prepared)
+        purchase_details = []
+        purchased_dates = set()
+        if ingredient_groups:
+            if not week_purchases.empty:
+                for ingredient_label, aliases in ingredient_groups:
+                    ingredient_rows = []
+                    for _, purchase_row in week_purchases.iterrows():
+                        raw_product_name = purchase_row.get("producto", "")
+                        product_name = (
+                            "" if pd.isna(raw_product_name) else str(raw_product_name).strip()
+                        )
+                        normalized_product = normalize_kyte_text(product_name)
+                        if any(
+                            re.search(
+                                rf"(?<!\w){re.escape(normalize_kyte_text(alias))}(?!\w)",
+                                normalized_product,
+                            )
+                            for alias in aliases
+                        ):
+                            purchase_date = purchase_row["fecha_compra"]
+                            if not isinstance(purchase_date, date):
+                                continue
+                            ingredient_rows.append({
+                                "fecha": purchase_date,
+                                "producto": product_name or ingredient_label,
+                                "cantidad": pd.to_numeric(
+                                    pd.Series([purchase_row.get("cantidad")]),
+                                    errors="coerce",
+                                ).iloc[0],
+                                "unidad": (
+                                    ""
+                                    if pd.isna(purchase_row.get("unidad_medida", ""))
+                                    else str(purchase_row.get("unidad_medida", "")).strip()
+                                ),
+                            })
+                    if ingredient_rows:
+                        ingredient_frame = pd.DataFrame(ingredient_rows)
+                        ingredient_frame = (
+                            ingredient_frame.groupby(
+                                ["fecha", "producto", "unidad"],
+                                as_index=False,
+                                dropna=False,
+                            )["cantidad"]
+                            .sum(min_count=1)
+                            .sort_values(["fecha", "producto"])
+                        )
+                        for _, purchase in ingredient_frame.iterrows():
+                            purchased_dates.add(purchase["fecha"])
+                            quantity = (
+                                f"{float(purchase['cantidad']):g}"
+                                if pd.notna(purchase["cantidad"])
+                                else "cantidad no capturada"
+                            )
+                            unit = str(purchase["unidad"]).strip()
+                            amount = f"{quantity} {unit}".strip()
+                            purchase_details.append(
+                                f"{purchase['producto']}: "
+                                f"{format_short_spanish_date(purchase['fecha'])} - {amount}"
+                            )
+
+        comparable = ingredient_groups is not None
+        produced_days = len(produced_dates)
+        purchased_days = float(len(purchased_dates)) if comparable else float("nan")
+        day_difference = produced_days - purchased_days if comparable else float("nan")
+        rows.append({
+            "Preparado": prepared,
+            "Compras de insumos principales": (
+                " | ".join(purchase_details)
+                if purchase_details
+                else ("Sin compras registradas" if comparable else "No aplica")
+            ),
+            "Días con producción > 0": produced_days,
+            "Días con compra de insumos": (
+                purchased_days
+            ),
+            "Diferencia de días (producción - compra)": (
+                day_difference
+            ),
+        })
+    return pd.DataFrame(rows)
+
 def build_weekly_production_reconciliation(
     week_start,
     component_sales,
@@ -6784,6 +6932,12 @@ def render_weekly_production_reconciliation():
             f"No se pudo leer todo el inventario de Google Sheets; "
             f"se usan los registros disponibles: {inventory_error}"
         )
+    purchases, purchases_error = load_purchase_analytics_data()
+    if purchases_error:
+        st.warning(
+            "No se pudieron leer todas las compras de Google Sheets; "
+            f"se usan las compras disponibles: {purchases_error}"
+        )
 
     comparison, demand, missing, sales_detail = build_weekly_production_reconciliation(
         week_start,
@@ -6792,9 +6946,28 @@ def render_weekly_production_reconciliation():
         production,
         inventory,
     )
+    purchase_activity = build_weekly_purchase_activity(
+        week_start,
+        production,
+        purchases,
+    )
+    comparison = comparison.merge(
+        purchase_activity,
+        on="Preparado",
+        how="left",
+        validate="one_to_one",
+    )
     st.caption(
         f"Semana analizada: {week_start.strftime('%d/%m/%Y')}–"
         f"{week_end.strftime('%d/%m/%Y')}"
+    )
+    st.caption(
+        "Los días con compra cuentan fechas distintas con compras registradas del insumo "
+        "principal; la diferencia es días producidos menos días con compra. Las cantidades "
+        "compradas conservan la unidad capturada y pueden no haberse consumido esa misma semana. "
+        "Insumos considerados: pollo para Pollo preparado, res para Birria, cerdo/puerco para "
+        "Tinga y Cochinita pibil, y papa más chorizo para Papa con chorizo. En preparados sin "
+        "insumo configurado, el detalle dice No aplica y los conteos de compra y diferencia quedan vacíos."
     )
     complete_rows = comparison[comparison["Estado"] == "Completo"]
     excess_rows = complete_rows[
@@ -6834,8 +7007,18 @@ def render_weekly_production_reconciliation():
             "Diferencia real - teórico",
             "Diferencia porcentual",
             "Estado",
+            "Compras de insumos principales",
+            "Días con producción > 0",
+            "Días con compra de insumos",
+            "Diferencia de días (producción - compra)",
         ]
     ]
+    for column in [
+        "Días con producción > 0",
+        "Días con compra de insumos",
+        "Diferencia de días (producción - compra)",
+    ]:
+        comparison[column] = pd.to_numeric(comparison[column], errors="coerce")
     st.dataframe(
         comparison,
         width="stretch",
@@ -6857,6 +7040,18 @@ def render_weekly_production_reconciliation():
             "Diferencia porcentual": st.column_config.NumberColumn(
                 "Diferencia porcentual",
                 format="percent",
+            ),
+            "Días con producción > 0": st.column_config.NumberColumn(
+                "Días con producción > 0",
+                format="%.0f",
+            ),
+            "Días con compra de insumos": st.column_config.NumberColumn(
+                "Días con compra de insumos",
+                format="%.0f",
+            ),
+            "Diferencia de días (producción - compra)": st.column_config.NumberColumn(
+                "Diferencia de días (producción - compra)",
+                format="%.0f",
             ),
         },
     )
