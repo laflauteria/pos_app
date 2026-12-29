@@ -5544,11 +5544,20 @@ def normalize_recipe_unit(unit):
         return "g"
     return str(unit).strip()
 
-def calculate_prepared_demand(component_sales, recipes):
-    columns = ["insumo_preparado", "cantidad", "unidad"]
+def calculate_prepared_demand_detail(component_sales, recipes):
+    columns = [
+        "insumo_preparado",
+        "producto_final",
+        "unidades_vendidas",
+        "cantidad",
+        "unidad",
+    ]
     missing_columns = ["producto_final", "unidades_vendidas", "motivo"]
     if component_sales.empty:
-        return pd.DataFrame(columns=columns), pd.DataFrame(columns=missing_columns)
+        return (
+            pd.DataFrame(columns=columns),
+            pd.DataFrame(columns=missing_columns),
+        )
 
     product_counts = (
         component_sales.groupby("producto_final", dropna=False)["cantidad"]
@@ -5590,9 +5599,10 @@ def calculate_prepared_demand(component_sales, recipes):
             unit = "L"
         demand_rows.append({
             "insumo_preparado": ingredient,
+            "producto_final": str(row["producto_final"]),
+            "unidades_vendidas": float(row["unidades_vendidas"]),
             "cantidad": quantity,
             "unidad": unit,
-            "producto_final": str(row["producto_final"]),
         })
 
     if incompatible_products:
@@ -5606,15 +5616,36 @@ def calculate_prepared_demand(component_sales, recipes):
         incompatible["motivo"] = "Unidad no compatible con kg/litros del insumo"
         missing = pd.concat([missing, incompatible], ignore_index=True)
 
-    demand = pd.DataFrame(demand_rows, columns=columns + ["producto_final"])
-    if not demand.empty:
-        demand = (
-            demand.groupby(["insumo_preparado", "unidad"], as_index=False)["cantidad"]
-            .sum()
-            .sort_values("insumo_preparado")
+    detail = pd.DataFrame(demand_rows, columns=columns)
+    if not detail.empty:
+        detail = (
+            detail.groupby(
+                ["insumo_preparado", "producto_final", "unidad"],
+                as_index=False,
+            )
+            .agg(
+                unidades_vendidas=("unidades_vendidas", "max"),
+                cantidad=("cantidad", "sum"),
+            )
+            .sort_values(["insumo_preparado", "producto_final"])
         )
-        demand["cantidad"] = demand["cantidad"].round(3)
-    return demand, missing
+    return detail, missing
+
+def aggregate_prepared_demand(detail):
+    columns = ["insumo_preparado", "cantidad", "unidad"]
+    if detail.empty:
+        return pd.DataFrame(columns=columns)
+    demand = (
+        detail.groupby(["insumo_preparado", "unidad"], as_index=False)["cantidad"]
+        .sum()
+        .sort_values("insumo_preparado")
+    )
+    demand["cantidad"] = demand["cantidad"].round(3)
+    return demand
+
+def calculate_prepared_demand(component_sales, recipes):
+    detail, missing = calculate_prepared_demand_detail(component_sales, recipes)
+    return aggregate_prepared_demand(detail), missing
 
 def build_weekly_production_reconciliation(
     week_start,
@@ -5625,7 +5656,8 @@ def build_weekly_production_reconciliation(
 ):
     week_end = week_start + timedelta(days=6)
     week_sales = filter_kyte_by_dates(component_sales, week_start, week_end)
-    demand, missing = calculate_prepared_demand(week_sales, recipes)
+    detail, missing = calculate_prepared_demand_detail(week_sales, recipes)
+    demand = aggregate_prepared_demand(detail)
     demand_by_prepared = (
         demand.set_index("insumo_preparado")["cantidad"].to_dict()
         if not demand.empty
@@ -5719,7 +5751,7 @@ def build_weekly_production_reconciliation(
             "Estado": "Completo" if not status else "; ".join(status),
         })
 
-    return pd.DataFrame(rows), demand, missing
+    return pd.DataFrame(rows), demand, missing, detail
 
 def render_kyte_recipe_editor():
     with st.expander("Revisar o editar catálogo de gramajes"):
@@ -6533,7 +6565,7 @@ def render_weekly_production_reconciliation():
             f"se usan los registros disponibles: {inventory_error}"
         )
 
-    comparison, demand, missing = build_weekly_production_reconciliation(
+    comparison, demand, missing, sales_detail = build_weekly_production_reconciliation(
         week_start,
         components,
         recipes,
@@ -6593,6 +6625,48 @@ def render_weekly_production_reconciliation():
             ),
         },
     )
+    st.subheader("Productos vendidos que consumen cada preparado")
+    if sales_detail.empty:
+        st.info(
+            "No hay ventas con recetas compatibles que generen consumo teórico en esta semana."
+        )
+    else:
+        for prepared, prepared_sales in sales_detail.groupby(
+            "insumo_preparado",
+            sort=True,
+        ):
+            st.markdown(f"**{prepared}**")
+            prepared_display = prepared_sales.rename(columns={
+                "producto_final": "Producto vendido",
+                "unidades_vendidas": "Unidades vendidas",
+                "cantidad": "Consumo teórico",
+                "unidad": "Unidad",
+            }).copy()
+            prepared_display["Consumo teórico"] = (
+                prepared_display["Consumo teórico"].round(3)
+            )
+            st.dataframe(
+                prepared_display[
+                    [
+                        "Producto vendido",
+                        "Unidades vendidas",
+                        "Consumo teórico",
+                        "Unidad",
+                    ]
+                ],
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "Unidades vendidas": st.column_config.NumberColumn(
+                        "Unidades vendidas",
+                        format="%.0f",
+                    ),
+                    "Consumo teórico": st.column_config.NumberColumn(
+                        "Consumo teórico",
+                        format="%.3f",
+                    ),
+                },
+            )
     if not excess_rows.empty:
         st.warning(
             "Hay preparados cuyo consumo inferido supera el consumo esperado por receta. "
