@@ -936,6 +936,21 @@ def parse_kyte_csv_bytes(csv_bytes):
 
     return pd.DataFrame(sales_rows), pd.DataFrame(component_rows), parse_errors
 
+def kyte_sales_file_recency_key(file_metadata):
+    filename = str(file_metadata.get("name", ""))
+    period = re.search(r"(\d{8})_(\d{8})(?:\.csv)?$", filename, flags=re.IGNORECASE)
+    period_end = date.min
+    if period:
+        try:
+            period_end = datetime.strptime(period.group(2), "%Y%m%d").date()
+        except ValueError:
+            pass
+    return (
+        period_end,
+        str(file_metadata.get("modifiedTime", "")),
+        filename.casefold(),
+    )
+
 @st.cache_data(ttl=300, show_spinner=False)
 def load_kyte_csv_from_drive():
     try:
@@ -980,10 +995,7 @@ def load_kyte_csv_from_drive():
         csv_files = [item for item in files if str(item.get("name", "")).lower().endswith(".csv")]
         if not csv_files:
             raise RuntimeError("No se encontraron archivos CSV en la carpeta de Kyte.")
-        source_file = max(
-            csv_files,
-            key=lambda item: (str(item.get("modifiedTime", "")), str(item.get("name", ""))),
-        )
+        source_file = max(csv_files, key=kyte_sales_file_recency_key)
         download = session.get(
             f"{api_url}/{source_file['id']}",
             params={"alt": "media"},
@@ -6595,12 +6607,23 @@ def render_weekly_production_reconciliation():
         st.dataframe(missing, width="stretch", hide_index=True)
 
 def render_analytics():
-    sales_tab, reconciliation_tab = st.tabs(
-        ["Ventas y gastos", "Producción vs ventas"]
+    if st.button(
+        "Actualizar CSV de ventas desde Drive",
+        key="refresh_kyte_sales_drive",
+        help="Vuelve a buscar el CSV con el periodo más reciente en la carpeta de Kyte.",
+    ):
+        load_kyte_csv_from_drive.clear()
+        st.rerun()
+
+    selected_analytics_section = st.radio(
+        "Sección de Analytics",
+        ["Ventas y gastos", "Producción vs ventas"],
+        horizontal=True,
+        key="analytics_section",
     )
-    with sales_tab:
+    if selected_analytics_section == "Ventas y gastos":
         render_analytics_sales()
-    with reconciliation_tab:
+    else:
         render_weekly_production_reconciliation()
 
 def render_produccion_sugerida():
