@@ -65,6 +65,8 @@ Analytics y Producción sugerida leen el único archivo `.csv` de la [carpeta de
 
 El CSV debe incluir una columna de fecha y `Items Description`. La app muestra un error si no encuentra exactamente un CSV, no puede leer la carpeta, o faltan esas columnas. Interpreta líneas como `1xFlauta - Pollo` y separa los productos y componentes de combos para el análisis. El catálogo inicial solo incorpora los gramajes que se alcanzan a leer en la imagen compartida; faltantes como agua y productos sin receta se reportan y no reciben estimaciones inventadas. Completa o corrige recetas desde **Revisar o editar catálogo de gramajes**. Producción sugerida muestra la demanda estimada de los últimos siete días, el promedio diario de los últimos catorce días y la producción registrada para compararlos.
 
+En la conciliación semanal, cada preparado también muestra las fechas y cantidades de producción mayores que cero.
+
 Analytics incluye **Producción vs ventas**, una conciliación semanal del consumo teórico según recetas contra el consumo inferido de inventario inicial + producción - inventario final. El selector horizontal muestra los nombres **Ventas y gastos** y **Producción vs ventas**. El calendario permite elegir cualquier fecha del periodo disponible y la ajusta al lunes de esa semana, incluso cuando no hubo ventas registradas. Para que un preparado se marque completo, requiere inventario del lunes y domingo y producción registrada para cada día de la semana; los datos faltantes se señalan y no se asumen como cero.
 
 El catálogo de gramajes compartido se puede editar al final de **Producción vs ventas**. Los demás análisis de Analytics y **Producción sugerida** usan esos mismos gramajes guardados.

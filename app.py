@@ -5901,6 +5901,7 @@ def build_weekly_production_reconciliation(
         )
 
         production_values = []
+        production_by_day = []
         missing_production_dates = []
         for day_offset in range(7):
             production_date = week_start + timedelta(days=day_offset)
@@ -5917,8 +5918,17 @@ def build_weekly_production_reconciliation(
                 missing_production_dates.append(production_date)
             else:
                 production_values.append(float(value))
+                if value > 0:
+                    month_label = (
+                        "ene", "feb", "mar", "abr", "may", "jun",
+                        "jul", "ago", "sep", "oct", "nov", "dic",
+                    )[production_date.month - 1]
+                    production_by_day.append(
+                        f"{production_date.day} {month_label} - {float(value):g} {unit}"
+                    )
 
         production_total = sum(production_values) if production_values else float("nan")
+        production_by_day_label = " | ".join(production_by_day) if production_by_day else "—"
         expected = float(demand_by_prepared.get(product, 0))
         complete = (
             pd.notna(opening)
@@ -5947,6 +5957,7 @@ def build_weekly_production_reconciliation(
             "Consumo teórico por ventas": expected,
             "Inventario inicial": opening,
             "Producción registrada": production_total,
+            "Producción por día": production_by_day_label,
             "Inventario final": closing,
             "Consumo real estimado": actual,
             "Diferencia real - teórico": variance,
@@ -6816,6 +6827,7 @@ def render_weekly_production_reconciliation():
             "Unidad",
             "Inventario inicial",
             "Producción registrada",
+            "Producción por día",
             "Inventario final",
             "Consumo real estimado",
             "Consumo teórico por ventas",
