@@ -18,6 +18,14 @@ Permite armar pedidos con productos activos del catálogo, seleccionar modificad
 - La vista previa del ticket no imprime directamente en una impresora. Si se requiere entregar un ticket impreso, este POS no sustituye por sí solo el flujo de impresión de Kyte.
 - Los productos, precios, categorías y modificadores se administran desde **Configuración**.
 
+### Fidelización
+
+**Para qué sirve:** registrar y consultar visitas de clientes usando su número de teléfono; el nombre es opcional.
+
+Captura el teléfono y pulsa **Consultar cliente** para ver sus visitas de la semana actual (de lunes a hoy), del mes actual y la fecha de su primera visita registrada. Usa **Registrar visita** para guardar una nueva visita; se conserva el último nombre no vacío asociado al teléfono. El teléfono debe tener entre 10 y 15 dígitos; se ignoran espacios y signos de formato.
+
+Las visitas se guardan en `data/visitas_fidelizacion.csv` y en la pestaña `Fidelizacion` del [Google Sheet de fidelización](https://docs.google.com/spreadsheets/d/1D9wTDrSNm2VzshVC2qiuVBUaCQwCT04b1Yn2i4qiDWI/edit?usp=sharing); si la pestaña no existe, la app la crea. La cuenta de servicio debe tener permiso Editor. Si falla la sincronización, la visita queda localmente pendiente y puedes reintentarla con **Sincronizar visitas pendientes**. La fecha de primera visita refleja los registros existentes; no recupera visitas anteriores que no estén en esta pestaña o en el respaldo local.
+
 ### Compras
 
 Tiene cuatro pestañas internas:

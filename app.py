@@ -55,6 +55,7 @@ PURCHASE_SUPPLIERS_FILE = DATA_DIR / "catalogo_proveedores_compras.csv"
 RECIPE_COST_HISTORY_FILE = DATA_DIR / "costeo_recetas_historial.csv"
 OWNER_FINANCE_FILE = DATA_DIR / "finanzas_propietario.csv"
 OWNER_CASH_WITHDRAWALS_FILE = DATA_DIR / "retiros_caja_fuerte.csv"
+FIDELITY_FILE = DATA_DIR / "visitas_fidelizacion.csv"
 GSHEETS_CREDS_FILE = DATA_DIR / "google_service_account.json"
 GSHEETS_CONFIG_FILE = DATA_DIR / "config_google_sheets.json"
 CASH_CUTS_SHEET_URL = "https://docs.google.com/spreadsheets/d/1Nzg0R7ZSMpi06B1gJPfwIoNlCXCd26PO8duSrnfvlU0/edit?usp=sharing"
@@ -69,6 +70,8 @@ COSTING_WORKSHEET_NAMES = {
 INVENTORY_WORKSHEET_NAME = "Inventario"
 ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KYZqF11x9yoxVKQmISykfgj_5Ot3k/edit?usp=sharing"
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
+FIDELITY_SHEET_URL = "https://docs.google.com/spreadsheets/d/1D9wTDrSNm2VzshVC2qiuVBUaCQwCT04b1Yn2i4qiDWI/edit?usp=sharing"
+FIDELITY_WORKSHEET_NAME = "Fidelizacion"
 KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
 KYTE_SALES_FOLDER_ID = "18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2"
 PURCHASE_EVIDENCE_FOLDER_ID = "1EtLLyt804IIhgxMkUTweYc5b04AQAjuG"
@@ -2459,6 +2462,16 @@ def read_attendance_sheet_records():
         return [], f"Error leyendo la hoja de checador: {error}"
 
 @st.cache_data(ttl=60, show_spinner=False)
+def read_fidelity_sheet_records():
+    worksheet, error = get_fidelity_worksheet()
+    if error:
+        return [], error
+    try:
+        return worksheet.get_all_records(), None
+    except Exception as error:
+        return [], f"Error leyendo la hoja de fidelización: {error}"
+
+@st.cache_data(ttl=60, show_spinner=False)
 def read_kyte_recipe_sheet_records():
     worksheet, error = get_kyte_recipes_worksheet()
     if error:
@@ -2553,6 +2566,122 @@ def load_attendance():
         columns,
     )
     return normalize_attendance_records(dataframe), error
+
+def normalize_customer_phone(value):
+    if value is None or pd.isna(value):
+        return ""
+    return re.sub(r"[^0-9]", "", str(value))
+
+def upsert_customer_visits_to_worksheet(worksheet, records):
+    values = worksheet.get_all_values()
+    headers = [str(value).strip() for value in (values[0] if values else [])]
+    if "visita_id" not in headers:
+        raise ValueError("No existe la columna visita_id en la hoja de fidelización.")
+    id_index = headers.index("visita_id")
+    existing_rows = {
+        str(row[id_index]).strip(): row_number
+        for row_number, row in enumerate(values[1:], start=2)
+        if len(row) > id_index and str(row[id_index]).strip()
+    }
+    updates = []
+    additions = []
+    last_column = column_number_to_letters(len(headers))
+    for record in records:
+        row_number = existing_rows.get(str(record.get("visita_id", "")).strip())
+        if row_number:
+            row = list(values[row_number - 1]) + [""] * max(
+                0,
+                len(headers) - len(values[row_number - 1]),
+            )
+            for index, header in enumerate(headers):
+                if header in FIDELITY_SHEET_COLUMNS:
+                    row[index] = record.get(header, "")
+            updates.append({
+                "range": f"A{row_number}:{last_column}{row_number}",
+                "values": [row],
+            })
+        else:
+            additions.append([record.get(header, "") for header in headers])
+    if updates:
+        worksheet.batch_update(updates, value_input_option="RAW")
+    if additions:
+        worksheet.append_rows(additions, value_input_option="RAW")
+
+def load_fidelity_visits():
+    local_columns = FIDELITY_SHEET_COLUMNS + ["sincronizado_gsheets"]
+    local = load_local_records(FIDELITY_FILE, local_columns)
+    sheet_records, error = read_fidelity_sheet_records()
+    sheet = pd.DataFrame(sheet_records)
+    for column in local_columns:
+        if column not in sheet.columns:
+            sheet[column] = ""
+    sheet["sincronizado_gsheets"] = "Si"
+    combined = pd.concat(
+        [sheet[local_columns], local],
+        ignore_index=True,
+    )
+    combined = combined.drop_duplicates(subset=["visita_id"], keep="last")
+    combined["telefono"] = combined["telefono"].map(normalize_customer_phone)
+    combined["nombre"] = combined["nombre"].astype("string").fillna("").str.strip()
+    combined["fecha"] = pd.to_datetime(combined["fecha"], errors="coerce").dt.date
+    combined = combined[
+        combined["visita_id"].astype(str).str.strip().ne("")
+        & combined["telefono"].str.len().between(10, 15)
+        & combined["fecha"].notna()
+    ].copy()
+    return combined[FIDELITY_SHEET_COLUMNS + ["sincronizado_gsheets"]], error
+
+def save_customer_visit(phone, name, employee):
+    phone = normalize_customer_phone(phone)
+    timestamp = now_cdmx()
+    record = {
+        "visita_id": str(uuid.uuid4()),
+        "telefono": phone,
+        "nombre": str(name).strip(),
+        "fecha": timestamp.date().isoformat(),
+        "fecha_hora": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+        "registrado_por": str(employee).strip(),
+        "sincronizado_gsheets": "No",
+    }
+    columns = FIDELITY_SHEET_COLUMNS + ["sincronizado_gsheets"]
+    local = load_local_records(FIDELITY_FILE, columns)
+    local = pd.concat([local, pd.DataFrame([record])], ignore_index=True)
+    local.to_csv(FIDELITY_FILE, index=False, encoding="utf-8-sig")
+
+    worksheet, error = get_fidelity_worksheet()
+    if error:
+        return False, f"Visita guardada localmente; no se pudo sincronizar con Google Sheets: {error}"
+    try:
+        upsert_customer_visits_to_worksheet(worksheet, [record])
+    except Exception as sync_error:
+        return False, f"Visita guardada localmente; no se pudo sincronizar con Google Sheets: {sync_error}"
+
+    local.loc[local["visita_id"].astype(str) == record["visita_id"], "sincronizado_gsheets"] = "Si"
+    local.to_csv(FIDELITY_FILE, index=False, encoding="utf-8-sig")
+    read_fidelity_sheet_records.clear()
+    return True, "Visita registrada y sincronizada con Google Sheets."
+
+def sync_pending_fidelity_visits():
+    columns = FIDELITY_SHEET_COLUMNS + ["sincronizado_gsheets"]
+    local = load_local_records(FIDELITY_FILE, columns)
+    pending = local[local["sincronizado_gsheets"].astype(str).str.strip().str.casefold() != "si"]
+    if pending.empty:
+        return True, "No hay visitas pendientes de sincronización."
+
+    worksheet, error = get_fidelity_worksheet()
+    if error:
+        return False, error
+    try:
+        records = pending[FIDELITY_SHEET_COLUMNS].to_dict("records")
+        upsert_customer_visits_to_worksheet(worksheet, records)
+    except Exception as sync_error:
+        return False, f"No se pudieron sincronizar las visitas pendientes: {sync_error}"
+
+    pending_ids = set(pending["visita_id"].astype(str))
+    local.loc[local["visita_id"].astype(str).isin(pending_ids), "sincronizado_gsheets"] = "Si"
+    local.to_csv(FIDELITY_FILE, index=False, encoding="utf-8-sig")
+    read_fidelity_sheet_records.clear()
+    return True, f"Se sincronizaron {len(pending_ids)} visitas con Google Sheets."
 
 def normalize_attendance_records(dataframe):
     columns = ATTENDANCE_SHEET_COLUMNS
@@ -3639,6 +3768,9 @@ ATTENDANCE_SHEET_COLUMNS = [
     "registro_id", "fecha", "colaborador", "hora_entrada", "hora_salida",
     "horas_trabajadas", "registrado_por", "fecha_hora_registro",
 ]
+FIDELITY_SHEET_COLUMNS = [
+    "visita_id", "telefono", "nombre", "fecha", "fecha_hora", "registrado_por",
+]
 KYTE_RECIPE_SHEET_COLUMNS = [
     "producto_final", "insumo_preparado", "cantidad_por_unidad", "unidad_consumo",
 ]
@@ -3837,6 +3969,13 @@ def get_attendance_worksheet():
         ATTENDANCE_SHEET_URL,
         ATTENDANCE_WORKSHEET_NAME,
         ATTENDANCE_SHEET_COLUMNS,
+    )
+
+def get_fidelity_worksheet():
+    return get_named_gsheets_worksheet(
+        FIDELITY_SHEET_URL,
+        FIDELITY_WORKSHEET_NAME,
+        FIDELITY_SHEET_COLUMNS,
     )
 
 def get_kyte_recipes_worksheet():
@@ -5390,6 +5529,75 @@ def open_order_detail(pedido_id):
 # =========================
 # VISTA POS
 # =========================
+
+def render_fidelity(empleado):
+    st.markdown('<div class="section-title">Fidelización de clientes</div>', unsafe_allow_html=True)
+    st.caption("Registra una visita por teléfono. El nombre es opcional; usa el mismo número para consultar el historial.")
+
+    visits, sheet_error = load_fidelity_visits()
+    if sheet_error:
+        st.warning(f"Google Sheets no está disponible; se muestran los registros locales. {sheet_error}")
+    pending_count = int(
+        (visits["sincronizado_gsheets"].astype(str).str.strip().str.casefold() != "si").sum()
+    ) if not visits.empty else 0
+    if pending_count:
+        if st.button(f"Sincronizar {pending_count} visitas pendientes"):
+            ok, message = sync_pending_fidelity_visits()
+            (st.success if ok else st.error)(message)
+            visits, sheet_error = load_fidelity_visits()
+
+    with st.form("customer_fidelity_form"):
+        phone_value = st.text_input("Número de teléfono", placeholder="Ej. 5512345678")
+        name_value = st.text_input("Nombre (opcional)", placeholder="Nombre del cliente")
+        consult_clicked, register_clicked = st.columns(2)
+        with consult_clicked:
+            consult_submitted = st.form_submit_button("Consultar cliente")
+        with register_clicked:
+            register_submitted = st.form_submit_button("Registrar visita", type="primary")
+
+    normalized_phone = normalize_customer_phone(phone_value)
+    if consult_submitted or register_submitted:
+        if not 10 <= len(normalized_phone) <= 15:
+            st.error("Captura un teléfono con entre 10 y 15 dígitos.")
+            return
+        if register_submitted:
+            if len(str(name_value).strip()) > 100:
+                st.error("El nombre no puede tener más de 100 caracteres.")
+                return
+            ok, message = save_customer_visit(normalized_phone, name_value, empleado)
+            (st.success if ok else st.warning)(message)
+            visits, sheet_error = load_fidelity_visits()
+            if sheet_error:
+                st.warning(f"Google Sheets no está disponible; se muestran los registros locales. {sheet_error}")
+
+        customer_visits = visits[visits["telefono"] == normalized_phone].copy()
+        if customer_visits.empty:
+            st.info("No hay visitas anteriores con este número. Al registrar, comenzará su historial de cliente.")
+            return
+
+        customer_visits = customer_visits.sort_values(["fecha", "fecha_hora"])
+        latest_name = customer_visits.loc[
+            customer_visits["nombre"].astype(str).str.strip().ne(""),
+            "nombre",
+        ]
+        customer_name = latest_name.iloc[-1] if not latest_name.empty else ""
+        if customer_name:
+            st.subheader(customer_name)
+        current_date = today_cdmx()
+        week_start = current_date - timedelta(days=current_date.weekday())
+        month_start = current_date.replace(day=1)
+        visit_dates = customer_visits["fecha"]
+        week_visits = int(visit_dates.map(lambda value: week_start <= value <= current_date).sum())
+        month_visits = int(visit_dates.map(lambda value: month_start <= value <= current_date).sum())
+        first_visit = min(visit_dates)
+        metrics = st.columns(3)
+        metrics[0].metric("Visitas esta semana", week_visits)
+        metrics[1].metric("Visitas este mes", month_visits)
+        metrics[2].metric("Cliente desde", first_visit.strftime("%d/%m/%Y"))
+        st.caption(f"Visitas registradas en total: {len(customer_visits)}")
+
+    elif visits.empty:
+        st.info("Aún no hay visitas registradas.")
 
 def render_pos(empleado):
     st.markdown("""
@@ -9246,6 +9454,7 @@ page = st.sidebar.radio(
         "Mermas",
         "Ventas / POS",
         "Analytics",
+        "Fidelización",
         "Producción sugerida",
         "Gestion de pedidos",
         "Requisicion de compras",
@@ -9256,7 +9465,9 @@ page = st.sidebar.radio(
 if page != "Finanzas (Dueño)":
     st.session_state["owner_finance_unlocked"] = False
 
-if page == "Ventas / POS":
+if page == "Fidelización":
+    render_fidelity(empleado)
+elif page == "Ventas / POS":
     render_pos(empleado)
 elif page == "Compras":
     render_compras(empleado)
