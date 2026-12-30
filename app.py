@@ -43,6 +43,8 @@ CASH_CUTS_FILE = DATA_DIR / "cortes_caja.csv"
 WASTE_FILE = DATA_DIR / "mermas_sobrantes.csv"
 REQUISITIONS_FILE = DATA_DIR / "requisiciones_compras.csv"
 ATTENDANCE_FILE = DATA_DIR / "checador_entradas.csv"
+INTERNAL_FINAL_CONSUMPTION_FILE = DATA_DIR / "consumo_interno_productos_finales.csv"
+INTERNAL_PREPARED_CONSUMPTION_FILE = DATA_DIR / "consumo_interno_preparados.csv"
 PRODUCTION_FILE = DATA_DIR / "produccion_diaria.csv"
 INVENTORY_FILE = DATA_DIR / "inventario.csv"
 KYTE_RECIPE_FILE = DATA_DIR / "catalogo_gramajes_kyte.csv"
@@ -72,6 +74,9 @@ ATTENDANCE_SHEET_URL = "https://docs.google.com/spreadsheets/d/1WAaasr_NSsA-G2KY
 ATTENDANCE_WORKSHEET_NAME = "Checador_Entradas"
 FIDELITY_SHEET_URL = "https://docs.google.com/spreadsheets/d/1D9wTDrSNm2VzshVC2qiuVBUaCQwCT04b1Yn2i4qiDWI/edit?usp=sharing"
 FIDELITY_WORKSHEET_NAME = "Fidelizacion"
+INTERNAL_CONSUMPTION_SHEET_URL = "https://docs.google.com/spreadsheets/d/1nUO2DACkZsEGV7LokJv9b19Arvojyw6PE-y5NYMOxEQ/edit?usp=sharing"
+INTERNAL_FINAL_CONSUMPTION_WORKSHEET_NAME = "Consumo_Productos_Finales"
+INTERNAL_PREPARED_CONSUMPTION_WORKSHEET_NAME = "Consumo_Preparados"
 KYTE_RECIPES_WORKSHEET_NAME = "Catalogo_Gramajes"
 KYTE_SALES_FOLDER_ID = "18dQOmYOqzDQQj0kG1iusg6jdlzFL_jp2"
 PURCHASE_EVIDENCE_FOLDER_ID = "1EtLLyt804IIhgxMkUTweYc5b04AQAjuG"
@@ -920,6 +925,9 @@ def parse_kyte_csv_bytes(csv_bytes):
                 "metodo_pago": payment_method,
                 "estado": status,
             })
+
+            if pd.notna(ticket_total) and ticket_total <= 0:
+                continue
 
             if category == "Combos":
                 for component_product, component_quantity in get_combo_flute_products(
@@ -2497,6 +2505,191 @@ def read_kyte_recipe_sheet_records():
     except Exception as error:
         return [], f"Error leyendo el catálogo de gramajes: {error}"
 
+def internal_consumption_config(kind):
+    if kind == "producto_final":
+        return (
+            INTERNAL_FINAL_CONSUMPTION_FILE,
+            INTERNAL_FINAL_CONSUMPTION_WORKSHEET_NAME,
+            INTERNAL_FINAL_CONSUMPTION_SHEET_COLUMNS,
+        )
+    if kind == "preparado":
+        return (
+            INTERNAL_PREPARED_CONSUMPTION_FILE,
+            INTERNAL_PREPARED_CONSUMPTION_WORKSHEET_NAME,
+            INTERNAL_PREPARED_CONSUMPTION_SHEET_COLUMNS,
+        )
+    raise ValueError(f"Tipo de consumo interno no reconocido: {kind}")
+
+@st.cache_data(ttl=60, show_spinner=False)
+def read_internal_consumption_sheet_records(worksheet_name, columns):
+    worksheet, error = get_named_gsheets_worksheet(
+        INTERNAL_CONSUMPTION_SHEET_URL,
+        worksheet_name,
+        columns,
+    )
+    if error:
+        return [], error
+    try:
+        return worksheet.get_all_records(), None
+    except Exception as error:
+        return [], f"Error leyendo {worksheet_name} en Google Sheets: {error}"
+
+def load_internal_consumption(kind):
+    file_path, worksheet_name, columns = internal_consumption_config(kind)
+    local_columns = columns + ["sincronizado_gsheets"]
+    local = load_local_records(file_path, local_columns)
+    sheet_records, error = read_internal_consumption_sheet_records(
+        worksheet_name,
+        columns,
+    )
+    sheet = pd.DataFrame(sheet_records)
+    for column in local_columns:
+        if column not in sheet.columns:
+            sheet[column] = ""
+    sheet["sincronizado_gsheets"] = "Si"
+    dataframe = pd.concat(
+        [sheet[local_columns], local],
+        ignore_index=True,
+    ).drop_duplicates(subset=["consumo_id"], keep="last")
+    dataframe["fecha"] = pd.to_datetime(dataframe["fecha"], errors="coerce").dt.date
+    dataframe["colaborador"] = (
+        dataframe["colaborador"].fillna("").astype(str).str.strip()
+    )
+    dataframe["registrado_por"] = (
+        dataframe["registrado_por"].fillna("").astype(str).str.strip()
+    )
+    dataframe["sincronizado_gsheets"] = (
+        dataframe["sincronizado_gsheets"].fillna("No").astype(str).str.strip()
+    )
+    if kind == "producto_final":
+        numeric_columns = ["cantidad", "monto_unitario", "monto_total"]
+        dataframe["producto_final"] = (
+            dataframe["producto_final"].fillna("").astype(str).str.strip()
+        )
+    else:
+        numeric_columns = ["cantidad"]
+        for column in ["insumo_preparado", "detalle", "unidad"]:
+            dataframe[column] = dataframe[column].fillna("").astype(str).str.strip()
+    for column in numeric_columns:
+        dataframe[column] = pd.to_numeric(dataframe[column], errors="coerce")
+    dataframe = dataframe[
+        dataframe["consumo_id"].fillna("").astype(str).str.strip().ne("")
+        & dataframe["fecha"].notna()
+        & dataframe["colaborador"].ne("")
+        & dataframe["cantidad"].gt(0)
+    ].copy()
+    if kind == "producto_final":
+        dataframe = dataframe[dataframe["producto_final"].ne("")].copy()
+    else:
+        dataframe = dataframe[dataframe["insumo_preparado"].ne("")].copy()
+    return dataframe[local_columns], error
+
+def upsert_internal_consumption_records(worksheet, records, columns):
+    values = worksheet.get_all_values()
+    headers = [str(value).strip() for value in (values[0] if values else [])]
+    if "consumo_id" not in headers:
+        raise ValueError("No existe la columna consumo_id en la hoja de consumo interno.")
+    id_index = headers.index("consumo_id")
+    existing_rows = {
+        str(row[id_index]).strip(): row_number
+        for row_number, row in enumerate(values[1:], start=2)
+        if len(row) > id_index and str(row[id_index]).strip()
+    }
+    updates = []
+    additions = []
+    last_column = column_number_to_letters(len(headers))
+    for record in records:
+        record_id = str(record.get("consumo_id", "")).strip()
+        row_number = existing_rows.get(record_id)
+        if row_number:
+            row = list(values[row_number - 1]) + [""] * max(
+                0,
+                len(headers) - len(values[row_number - 1]),
+            )
+            for index, header in enumerate(headers):
+                if header in columns:
+                    value = record.get(header, "")
+                    row[index] = "" if pd.isna(value) else value
+            updates.append({
+                "range": f"A{row_number}:{last_column}{row_number}",
+                "values": [row],
+            })
+        else:
+            additions.append([record.get(header, "") for header in headers])
+    if updates:
+        worksheet.batch_update(updates, value_input_option="RAW")
+    if additions:
+        worksheet.append_rows(additions, value_input_option="RAW")
+
+def save_internal_consumption(kind, record):
+    file_path, worksheet_name, columns = internal_consumption_config(kind)
+    local_columns = columns + ["sincronizado_gsheets"]
+    local = load_local_records(file_path, local_columns)
+    record = {
+        **record,
+        "sincronizado_gsheets": "No",
+    }
+    local = pd.concat(
+        [local, pd.DataFrame([record])],
+        ignore_index=True,
+    )
+    local.to_csv(file_path, index=False, encoding="utf-8-sig")
+
+    worksheet, error = get_named_gsheets_worksheet(
+        INTERNAL_CONSUMPTION_SHEET_URL,
+        worksheet_name,
+        columns,
+    )
+    if error:
+        return False, f"Consumo guardado localmente; no se pudo sincronizar: {error}"
+    try:
+        upsert_internal_consumption_records(worksheet, [record], columns)
+    except Exception as sync_error:
+        return False, f"Consumo guardado localmente; falló la sincronización: {sync_error}"
+
+    local.loc[
+        local["consumo_id"].astype(str) == str(record["consumo_id"]),
+        "sincronizado_gsheets",
+    ] = "Si"
+    local.to_csv(file_path, index=False, encoding="utf-8-sig")
+    read_internal_consumption_sheet_records.clear()
+    return True, "Consumo registrado y sincronizado con Google Sheets."
+
+def sync_pending_internal_consumption(kind):
+    file_path, worksheet_name, columns = internal_consumption_config(kind)
+    local_columns = columns + ["sincronizado_gsheets"]
+    local = load_local_records(file_path, local_columns)
+    pending = local[
+        local["sincronizado_gsheets"].astype(str).str.strip().str.casefold() != "si"
+    ]
+    if pending.empty:
+        return True, "No hay consumos pendientes de sincronización."
+
+    worksheet, error = get_named_gsheets_worksheet(
+        INTERNAL_CONSUMPTION_SHEET_URL,
+        worksheet_name,
+        columns,
+    )
+    if error:
+        return False, error
+    try:
+        upsert_internal_consumption_records(
+            worksheet,
+            pending[columns].to_dict("records"),
+            columns,
+        )
+    except Exception as sync_error:
+        return False, f"No se pudieron sincronizar los consumos pendientes: {sync_error}"
+
+    pending_ids = set(pending["consumo_id"].astype(str))
+    local.loc[
+        local["consumo_id"].astype(str).isin(pending_ids),
+        "sincronizado_gsheets",
+    ] = "Si"
+    local.to_csv(file_path, index=False, encoding="utf-8-sig")
+    read_internal_consumption_sheet_records.clear()
+    return True, f"Se sincronizaron {len(pending_ids)} consumos con Google Sheets."
+
 def combine_local_and_sheet_records(local_dataframe, sheet_records, key_column, columns):
     sheet_dataframe = pd.DataFrame(sheet_records)
     for dataframe in (local_dataframe, sheet_dataframe):
@@ -3818,6 +4011,14 @@ FIDELITY_SHEET_COLUMNS = [
 ]
 KYTE_RECIPE_SHEET_COLUMNS = [
     "producto_final", "insumo_preparado", "cantidad_por_unidad", "unidad_consumo",
+]
+INTERNAL_FINAL_CONSUMPTION_SHEET_COLUMNS = [
+    "consumo_id", "fecha", "colaborador", "producto_final", "cantidad",
+    "monto_unitario", "monto_total", "registrado_por", "fecha_hora_registro",
+]
+INTERNAL_PREPARED_CONSUMPTION_SHEET_COLUMNS = [
+    "consumo_id", "fecha", "colaborador", "insumo_preparado", "detalle",
+    "cantidad", "unidad", "registrado_por", "fecha_hora_registro",
 ]
 
 def get_named_gsheets_worksheet(sheet_url, worksheet_name, columns):
@@ -5889,6 +6090,53 @@ def normalize_recipe_unit(unit):
         return "g"
     return str(unit).strip()
 
+def calculate_internal_prepared_demand(consumptions, start_date, end_date):
+    columns = ["insumo_preparado", "cantidad", "unidad"]
+    if consumptions.empty:
+        return pd.DataFrame(columns=columns)
+
+    prepared_units = {
+        item["producto"]: item["unidad"]
+        for item in PRODUCTION_ITEMS
+    }
+    rows = []
+    for _, record in consumptions.iterrows():
+        consumption_date = record.get("fecha")
+        if not isinstance(consumption_date, date) or not start_date <= consumption_date <= end_date:
+            continue
+        prepared = str(record.get("insumo_preparado", "")).strip()
+        target_unit = prepared_units.get(prepared)
+        if target_unit not in ("kg", "litros"):
+            continue
+        quantity = pd.to_numeric(
+            pd.Series([record.get("cantidad")]),
+            errors="coerce",
+        ).iloc[0]
+        if pd.isna(quantity) or quantity <= 0:
+            continue
+        unit = normalize_recipe_unit(record.get("unidad", ""))
+        if target_unit == "kg" and unit in ("g", "kg"):
+            quantity = quantity / 1000 if unit == "g" else quantity
+            unit = "kg"
+        elif target_unit == "litros" and unit in ("ml", "L"):
+            quantity = quantity / 1000 if unit == "ml" else quantity
+            unit = "L"
+        else:
+            continue
+        rows.append({
+            "insumo_preparado": prepared,
+            "cantidad": float(quantity),
+            "unidad": unit,
+        })
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    return (
+        pd.DataFrame(rows)
+        .groupby(["insumo_preparado", "unidad"], as_index=False)["cantidad"]
+        .sum()
+        .assign(cantidad=lambda frame: frame["cantidad"].round(3))
+    )
+
 def calculate_prepared_demand_detail(component_sales, recipes):
     columns = [
         "insumo_preparado",
@@ -6146,6 +6394,7 @@ def build_weekly_production_reconciliation(
     recipes,
     production,
     inventory,
+    internal_consumptions=None,
 ):
     week_end = week_start + timedelta(days=6)
     week_sales = filter_kyte_by_dates(component_sales, week_start, week_end)
@@ -6154,6 +6403,18 @@ def build_weekly_production_reconciliation(
     demand_by_prepared = (
         demand.set_index("insumo_preparado")["cantidad"].to_dict()
         if not demand.empty
+        else {}
+    )
+    internal_demand = calculate_internal_prepared_demand(
+        internal_consumptions
+        if internal_consumptions is not None
+        else pd.DataFrame(),
+        week_start,
+        week_end,
+    )
+    internal_by_prepared = (
+        internal_demand.set_index("insumo_preparado")["cantidad"].to_dict()
+        if not internal_demand.empty
         else {}
     )
 
@@ -6219,7 +6480,9 @@ def build_weekly_production_reconciliation(
 
         production_total = sum(production_values) if production_values else float("nan")
         production_by_day_label = " | ".join(production_by_day) if production_by_day else "—"
-        expected = float(demand_by_prepared.get(product, 0))
+        sales_expected = float(demand_by_prepared.get(product, 0))
+        internal_expected = float(internal_by_prepared.get(product, 0))
+        expected = sales_expected + internal_expected
         complete = (
             pd.notna(opening)
             and pd.notna(closing)
@@ -6244,7 +6507,9 @@ def build_weekly_production_reconciliation(
         rows.append({
             "Preparado": product,
             "Unidad": unit,
-            "Consumo teórico por ventas": expected,
+            "Consumo teórico por ventas": sales_expected,
+            "Consumo interno": internal_expected,
+            "Consumo teórico total": expected,
             "Inventario inicial": opening,
             "Producción registrada": production_total,
             "Producción por día": production_by_day_label,
@@ -6999,6 +7264,338 @@ def render_analytics_sales():
         st.dataframe(missing, width="stretch", hide_index=True)
     render_kyte_recipe_editor()
 
+def internal_final_product_options(existing_records):
+    products = load_products()
+    options = {}
+    prices = {}
+    for product in products:
+        name = str(product["nombre"]).strip()
+        if not name:
+            continue
+        options[name] = name
+        prices[name] = float(product.get("precio", 0))
+        if product.get("tipo") in ("flauta_individual", "agua", "refresco", "bolis"):
+            for variant in get_variant_options(product["producto_id"], "Sabor"):
+                label = f"{name} - {variant}"
+                options[label] = label
+                prices[label] = prices[name]
+    for recipe in DEFAULT_KYTE_RECIPES:
+        name = str(recipe["producto_final"]).strip()
+        if name:
+            options.setdefault(name, name)
+            prices.setdefault(name, 0.0)
+    if not existing_records.empty:
+        for name in existing_records["producto_final"].dropna().astype(str):
+            name = name.strip()
+            if name:
+                options.setdefault(name, name)
+                prices.setdefault(name, 0.0)
+    options["Otro producto final"] = "Otro producto final"
+    prices["Otro producto final"] = 0.0
+    return sorted(options), prices
+
+def render_internal_consumption_sync(kind, records):
+    pending_count = int(
+        records["sincronizado_gsheets"]
+        .astype(str)
+        .str.strip()
+        .str.casefold()
+        .ne("si")
+        .sum()
+    ) if not records.empty else 0
+    if not pending_count:
+        return
+    st.warning(f"Hay {pending_count} consumo(s) guardados localmente pendientes de sincronizar.")
+    if st.button(
+        f"Reintentar sincronización ({pending_count})",
+        key=f"sync_internal_consumption_{kind}",
+    ):
+        success, message = sync_pending_internal_consumption(kind)
+        (st.success if success else st.error)(message)
+        st.rerun()
+
+def render_internal_consumption(empleado):
+    st.markdown('<div class="section-title">Consumo interno</div>', unsafe_allow_html=True)
+    st.caption(
+        "Registra en secciones separadas los productos finales y los preparados/ingredientes. "
+        "El consumo de productos finales estima el crédito mensual; solo los preparados ligados "
+        "al inventario se agregan a la comparación de Analytics."
+    )
+    final_records, final_error = load_internal_consumption("producto_final")
+    prepared_records, prepared_error = load_internal_consumption("preparado")
+    if final_error:
+        st.warning(
+            "Google Sheets no está disponible para productos finales; "
+            f"se muestran los registros locales. {final_error}"
+        )
+    if prepared_error:
+        st.warning(
+            "Google Sheets no está disponible para preparados; "
+            f"se muestran los registros locales. {prepared_error}"
+        )
+
+    final_tab, prepared_tab = st.tabs(
+        ["Productos finales", "Preparados e ingredientes"]
+    )
+    with final_tab:
+        st.subheader("Registrar consumo de producto final")
+        if not load_team_members():
+            st.warning("Activa al menos un colaborador en Configuración > Equipo.")
+        else:
+            product_options, product_prices = internal_final_product_options(final_records)
+            with st.form("internal_final_consumption_form"):
+                consumption_date = st.date_input(
+                    "Fecha de consumo",
+                    value=today_cdmx(),
+                    key="internal_final_consumption_date",
+                )
+                collaborator = st.selectbox(
+                    "Colaborador que consumió",
+                    options=load_team_members(),
+                    key="internal_final_consumption_collaborator",
+                )
+                selected_product = st.selectbox(
+                    "Producto final",
+                    options=product_options,
+                    key="internal_final_consumption_product",
+                )
+                custom_product = ""
+                if selected_product == "Otro producto final":
+                    custom_product = st.text_input(
+                        "Nombre del producto final",
+                        key="internal_final_consumption_custom_product",
+                    )
+                quantity, unit_price = st.columns(2)
+                with quantity:
+                    consumed_quantity = st.number_input(
+                        "Cantidad",
+                        min_value=0.01,
+                        value=1.0,
+                        step=1.0,
+                        key="internal_final_consumption_quantity",
+                    )
+                product_name = (
+                    custom_product.strip()
+                    if selected_product == "Otro producto final"
+                    else selected_product
+                )
+                with unit_price:
+                    unit_amount = st.number_input(
+                        "Monto por unidad ($)",
+                        min_value=0.0,
+                        value=float(product_prices[selected_product]),
+                        step=1.0,
+                        format="%.2f",
+                        key=f"internal_final_consumption_price_{slug(selected_product)}",
+                    )
+                submitted = st.form_submit_button(
+                    "Registrar consumo de producto final",
+                    type="primary",
+                    width="stretch",
+                )
+            amount_total = float(consumed_quantity) * float(unit_amount)
+            st.metric("Monto estimado del consumo", money(amount_total))
+            if submitted:
+                if not product_name:
+                    st.error("Escribe el nombre del producto final.")
+                else:
+                    timestamp = now_cdmx()
+                    success, message = save_internal_consumption(
+                        "producto_final",
+                        {
+                            "consumo_id": str(uuid.uuid4()),
+                            "fecha": consumption_date.isoformat(),
+                            "colaborador": collaborator,
+                            "producto_final": product_name,
+                            "cantidad": float(consumed_quantity),
+                            "monto_unitario": float(unit_amount),
+                            "monto_total": round(amount_total, 2),
+                            "registrado_por": empleado,
+                            "fecha_hora_registro": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        },
+                    )
+                    (st.success if success else st.warning)(message)
+                    final_records, final_error = load_internal_consumption("producto_final")
+
+        st.subheader("Crédito mensual de productos finales")
+        selected_month = st.date_input(
+            "Mes que quieres consultar",
+            value=today_cdmx(),
+            key="internal_consumption_month",
+        )
+        month_start = selected_month.replace(day=1)
+        month_end = (month_start + timedelta(days=32)).replace(day=1) - timedelta(days=1)
+        month_records = final_records[
+            final_records["fecha"].apply(
+                lambda value: isinstance(value, date) and month_start <= value <= month_end
+            )
+        ].copy()
+        employees = list(dict.fromkeys(
+            load_team_members()
+            + final_records["colaborador"].dropna().astype(str).tolist()
+        ))
+        spent = (
+            month_records.groupby("colaborador")["monto_total"].sum().to_dict()
+            if not month_records.empty
+            else {}
+        )
+        credit_summary = pd.DataFrame([
+            {
+                "Colaborador": name,
+                "Crédito mensual": 500.0,
+                "Consumido": float(spent.get(name, 0)),
+                "Disponible": max(0.0, 500.0 - float(spent.get(name, 0))),
+            }
+            for name in employees
+        ])
+        if credit_summary.empty:
+            st.info("Aún no hay colaboradores ni consumos registrados.")
+        else:
+            st.dataframe(
+                credit_summary,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    column: st.column_config.NumberColumn(column, format="$%.2f")
+                    for column in ["Crédito mensual", "Consumido", "Disponible"]
+                },
+            )
+        if not month_records.empty:
+            st.subheader("Detalle de productos finales del mes")
+            st.dataframe(
+                month_records[
+                    ["fecha", "colaborador", "producto_final", "cantidad", "monto_unitario", "monto_total"]
+                ].sort_values(["fecha", "colaborador"]),
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "fecha": st.column_config.DateColumn("Fecha"),
+                    "monto_unitario": st.column_config.NumberColumn(
+                        "Monto unitario", format="$%.2f"
+                    ),
+                    "monto_total": st.column_config.NumberColumn("Monto total", format="$%.2f"),
+                },
+            )
+        render_internal_consumption_sync("producto_final", final_records)
+
+    with prepared_tab:
+        st.subheader("Registrar consumo de preparado o ingrediente")
+        if not load_team_members():
+            st.warning("Activa al menos un colaborador en Configuración > Equipo.")
+        else:
+            inventory_products = [item["producto"] for item in PRODUCTION_ITEMS]
+            other_option = "Otro (sin afectar conciliación)"
+            prepared_options = inventory_products + [other_option]
+            with st.form("internal_prepared_consumption_form"):
+                consumption_date = st.date_input(
+                    "Fecha de consumo",
+                    value=today_cdmx(),
+                    key="internal_prepared_consumption_date",
+                )
+                collaborator = st.selectbox(
+                    "Colaborador que consumió",
+                    options=load_team_members(),
+                    key="internal_prepared_consumption_collaborator",
+                )
+                selected_prepared = st.selectbox(
+                    "Preparado o ingrediente",
+                    options=prepared_options,
+                    key="internal_prepared_consumption_item",
+                )
+                custom_prepared = ""
+                if selected_prepared == other_option:
+                    custom_prepared = st.text_input(
+                        "Nombre del preparado o ingrediente",
+                        key="internal_prepared_consumption_custom_item",
+                    )
+                    unit_options = ["g", "kg", "ml", "L", "piezas", "unidades"]
+                else:
+                    target_unit = next(
+                        item["unidad"]
+                        for item in PRODUCTION_ITEMS
+                        if item["producto"] == selected_prepared
+                    )
+                    unit_options = ["g", "kg"] if target_unit == "kg" else ["ml", "L"]
+                default_quantity = (
+                    100.0 if unit_options[0] in ("g", "ml") else 0.1
+                )
+                quantity_step = (
+                    50.0 if unit_options[0] in ("g", "ml") else 0.1
+                )
+                amount_column, unit_column = st.columns(2)
+                with amount_column:
+                    consumed_quantity = st.number_input(
+                        "Cantidad consumida",
+                        min_value=0.01,
+                        value=default_quantity,
+                        step=quantity_step,
+                        format="%.2f",
+                        key=f"internal_prepared_consumption_quantity_{slug(selected_prepared)}",
+                    )
+                with unit_column:
+                    consumption_unit = st.selectbox(
+                        "Unidad",
+                        options=unit_options,
+                        key=f"internal_prepared_consumption_unit_{slug(selected_prepared)}",
+                    )
+                detail = st.text_input(
+                    "Descripción adicional (opcional)",
+                    placeholder="Ej. fajitas de pollo",
+                    key="internal_prepared_consumption_detail",
+                )
+                prepared_submitted = st.form_submit_button(
+                    "Registrar consumo de preparado",
+                    type="primary",
+                    width="stretch",
+                )
+            prepared_name = (
+                custom_prepared.strip()
+                if selected_prepared == other_option
+                else selected_prepared
+            )
+            if prepared_submitted:
+                if not prepared_name:
+                    st.error("Escribe el nombre del preparado o ingrediente.")
+                else:
+                    timestamp = now_cdmx()
+                    success, message = save_internal_consumption(
+                        "preparado",
+                        {
+                            "consumo_id": str(uuid.uuid4()),
+                            "fecha": consumption_date.isoformat(),
+                            "colaborador": collaborator,
+                            "insumo_preparado": prepared_name,
+                            "detalle": detail.strip(),
+                            "cantidad": float(consumed_quantity),
+                            "unidad": consumption_unit,
+                            "registrado_por": empleado,
+                            "fecha_hora_registro": timestamp.strftime("%Y-%m-%d %H:%M:%S"),
+                        },
+                    )
+                    (st.success if success else st.warning)(message)
+                    prepared_records, prepared_error = load_internal_consumption("preparado")
+            st.info(
+                "Los consumos asociados a un preparado del inventario (por ejemplo, Pollo preparado) "
+                "se agregan al consumo teórico semanal de Analytics. Los registros en “Otro” se "
+                "conservan aquí, pero no alteran esa comparación."
+            )
+        if not prepared_records.empty:
+            st.subheader("Historial de preparados e ingredientes")
+            st.dataframe(
+                prepared_records[
+                    ["fecha", "colaborador", "insumo_preparado", "detalle", "cantidad", "unidad"]
+                ].sort_values(["fecha", "colaborador"]),
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "fecha": st.column_config.DateColumn("Fecha"),
+                    "cantidad": st.column_config.NumberColumn("Cantidad", format="%.3f"),
+                },
+            )
+        else:
+            st.info("Aún no hay consumos de preparados registrados.")
+        render_internal_consumption_sync("preparado", prepared_records)
+
 def render_weekly_production_reconciliation():
     st.markdown("### Producción vs ventas")
     st.caption(
@@ -7080,6 +7677,12 @@ def render_weekly_production_reconciliation():
             "No se pudieron leer todas las compras de Google Sheets; "
             f"se usan las compras disponibles: {purchases_error}"
         )
+    internal_consumptions, internal_error = load_internal_consumption("preparado")
+    if internal_error:
+        st.warning(
+            "No se pudo leer toda la hoja de consumo de preparados; "
+            f"se usan los registros locales disponibles: {internal_error}"
+        )
 
     comparison, demand, missing, sales_detail = build_weekly_production_reconciliation(
         week_start,
@@ -7087,6 +7690,7 @@ def render_weekly_production_reconciliation():
         recipes,
         production,
         inventory,
+        internal_consumptions,
     )
     purchase_activity = build_weekly_purchase_activity(
         week_start,
@@ -7111,6 +7715,10 @@ def render_weekly_production_reconciliation():
         "Tinga y Cochinita pibil, y papa más chorizo para Papa con chorizo. En preparados sin "
         "insumo configurado, el detalle dice No aplica y los conteos de compra y diferencia quedan vacíos."
     )
+    st.caption(
+        "El consumo interno de preparados ligado a un producto del inventario se suma al "
+        "consumo teórico de ventas. Los productos finales registrados en Consumo interno no se suman."
+    )
     complete_rows = comparison[comparison["Estado"] == "Completo"]
     excess_rows = complete_rows[
         complete_rows["Diferencia real - teórico"] > 0.001
@@ -7125,7 +7733,7 @@ def render_weekly_production_reconciliation():
 
     if not complete_rows.empty:
         chart_data = complete_rows.set_index("Preparado")[
-            ["Consumo teórico por ventas", "Consumo real estimado"]
+            ["Consumo teórico total", "Consumo real estimado"]
         ]
         st.subheader("Consumo teórico vs consumo real estimado")
         st.bar_chart(chart_data)
@@ -7146,6 +7754,8 @@ def render_weekly_production_reconciliation():
             "Inventario final",
             "Consumo real estimado",
             "Consumo teórico por ventas",
+            "Consumo interno",
+            "Consumo teórico total",
             "Diferencia real - teórico",
             "Diferencia porcentual",
             "Estado",
@@ -7172,6 +7782,8 @@ def render_weekly_production_reconciliation():
             )
             for column in [
                 "Consumo teórico por ventas",
+                "Consumo interno",
+                "Consumo teórico total",
                 "Inventario inicial",
                 "Producción registrada",
                 "Inventario final",
@@ -7197,6 +7809,29 @@ def render_weekly_production_reconciliation():
             ),
         },
     )
+    prepared_names = {item["producto"] for item in PRODUCTION_ITEMS}
+    internal_week = internal_consumptions[
+        internal_consumptions["fecha"].apply(
+            lambda value: isinstance(value, date) and week_start <= value <= week_end
+        )
+        & internal_consumptions["insumo_preparado"].isin(prepared_names)
+    ].copy()
+    st.subheader("Consumo interno de preparados incluido en el estimado")
+    if internal_week.empty:
+        st.info("No hay consumo interno de preparados ligado al inventario en esta semana.")
+    else:
+        st.dataframe(
+            internal_week[
+                ["fecha", "colaborador", "insumo_preparado", "detalle", "cantidad", "unidad"]
+            ].sort_values(["fecha", "insumo_preparado"]),
+            width="stretch",
+            hide_index=True,
+            column_config={
+                "fecha": st.column_config.DateColumn("Fecha"),
+                "cantidad": st.column_config.NumberColumn("Cantidad", format="%.3f"),
+            },
+        )
+
     st.subheader("Productos vendidos que consumen cada preparado")
     if sales_detail.empty:
         st.info(
@@ -10045,6 +10680,7 @@ page = st.sidebar.radio(
     [
         "Fidelización",
         "Checador de entradas",
+        "Consumo interno",
         "Compras",
         "Producción",
         "Inventario",
@@ -10066,6 +10702,8 @@ if page != "Finanzas (Dueño)":
 
 if page == "Fidelización":
     render_fidelity(empleado)
+elif page == "Consumo interno":
+    render_internal_consumption(empleado)
 elif page == "Ventas / POS":
     render_pos(empleado)
 elif page == "Compras":
