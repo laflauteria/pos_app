@@ -113,8 +113,8 @@ DEFAULT_REQUISITION_ITEMS = [
     {"descripcion": "Crema", "gramaje": "litro", "medida": 0},
     {"descripcion": "Lechuga", "gramaje": "pieza", "medida": 0},
     {"descripcion": "Cebolla", "gramaje": "kg", "medida": 0},
-    {"descripcion": "Tomate / jitomate", "gramaje": "kg", "medida": 0},
-    {"descripcion": "Tomatillo", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Jitomate", "gramaje": "kg", "medida": 0},
+    {"descripcion": "Tomate verde", "gramaje": "kg", "medida": 0},
     {"descripcion": "Chile", "gramaje": "kg", "medida": 0},
     {"descripcion": "Tortilla para flauta", "gramaje": "kg", "medida": 0},
     {"descripcion": "Bolillo", "gramaje": "pieza", "medida": 0},
@@ -3440,8 +3440,8 @@ DEFAULT_PURCHASE_CATALOG = [
     {"producto": "Crema", "unidad_default": "litro", "proveedor_sugerido": "HR Foods", "activo": True},
     {"producto": "Lechuga", "unidad_default": "pieza", "proveedor_sugerido": "Torres", "activo": True},
     {"producto": "Cebolla", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
-    {"producto": "Tomate / jitomate", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
-    {"producto": "Tomatillo", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Jitomate", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
+    {"producto": "Tomate verde", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
     {"producto": "Chile", "unidad_default": "kg", "proveedor_sugerido": "Torres", "activo": True},
     {"producto": "Tortilla para flauta", "unidad_default": "kg", "proveedor_sugerido": "Otro", "activo": True},
     {"producto": "Bolillo", "unidad_default": "pieza", "proveedor_sugerido": "Otro", "activo": True},
@@ -3482,6 +3482,33 @@ CATEGORIAS_COMPRAS = [
     "limpieza",
     "utensilio",
 ]
+
+def migrate_legacy_purchase_tomato_products(df):
+    migrated = False
+    for legacy_name, current_name in (
+        ("Tomate / jitomate", "Jitomate"),
+        ("Tomatillo", "Tomate verde"),
+    ):
+        legacy_mask = df["producto"].str.casefold() == legacy_name.casefold()
+        if not legacy_mask.any():
+            continue
+
+        legacy_row = df.loc[legacy_mask].iloc[0].copy()
+        current_mask = df["producto"].str.casefold() == current_name.casefold()
+        if not current_mask.any():
+            new_row = legacy_row.copy()
+            new_row["producto"] = current_name
+            new_row["categoria"] = infer_purchase_category(current_name)
+            new_row["activo"] = True
+            df = pd.concat([df, new_row.to_frame().T], ignore_index=True)
+            migrated = True
+
+        legacy_mask = df["producto"].str.casefold() == legacy_name.casefold()
+        if df.loc[legacy_mask, "activo"].apply(normalize_bool).any():
+            df.loc[legacy_mask, "activo"] = False
+            migrated = True
+
+    return df, migrated
 
 def infer_purchase_category(product):
     normalized = normalize_kyte_text(product)
@@ -3542,9 +3569,11 @@ def load_purchase_catalog(include_inactive=False):
             axis=1,
         )
         df = df[df["producto"] != ""].drop_duplicates(subset=["producto"], keep="first")
+    df, tomato_catalog_changed = migrate_legacy_purchase_tomato_products(df)
     salary_item = df["producto"].str.casefold() == "sueldos"
     catalog_changed = (
         category_column_missing
+        or tomato_catalog_changed
         or not salary_item.any()
         or not df.loc[salary_item, "activo"].apply(normalize_bool).all()
     )
