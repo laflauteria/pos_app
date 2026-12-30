@@ -71,6 +71,8 @@ Analytics incluye **Producción vs ventas**, una conciliación semanal del consu
 
 El catálogo de gramajes compartido se puede editar al final de **Producción vs ventas**. Los demás análisis de Analytics y **Producción sugerida** usan esos mismos gramajes guardados.
 
+El producto **Birria** vendido en el reporte consume 40 g del preparado Birria por unidad; las quesabirrias también consideran 40 g. Si se usa un catálogo de gramajes existente en Google Sheets, la receta de Birria se agrega automáticamente si aún no está registrada.
+
 En cada preparado, la conciliación incluye las fechas y cantidades de producción mayores que cero durante la semana seleccionada.
 
 También muestra las fechas, cantidades y unidades de compra de sus insumos principales; cuenta los días de producción y de compra, y calcula su diferencia (días producidos menos días con compra). La comparación de compras aplica a Pollo preparado (pollo), Birria (carne de res), Tinga y Cochinita pibil (carne de cerdo/puerco), y Papa con chorizo (papa y chorizo). En los demás preparados indica **No aplica**; no convierte unidades ni asume que lo comprado se consumió esa misma semana.

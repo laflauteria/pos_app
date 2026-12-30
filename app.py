@@ -206,6 +206,7 @@ DEFAULT_KYTE_RECIPES = [
     {"producto_final": "Torta de chilaquiles", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
     {"producto_final": "Enchiladas suizas", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 120, "unidad_consumo": "g"},
     {"producto_final": "Enchiladas suizas", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
+    {"producto_final": "Birria", "insumo_preparado": "Birria", "cantidad_por_unidad": 40, "unidad_consumo": "g"},
     {"producto_final": "Quesabirrias", "insumo_preparado": "Birria", "cantidad_por_unidad": 40, "unidad_consumo": "g"},
     {"producto_final": "Quesabirrias", "insumo_preparado": "Queso manchego", "cantidad_por_unidad": 35, "unidad_consumo": "g"},
     {"producto_final": "Enfrijoladas", "insumo_preparado": "Pollo preparado", "cantidad_por_unidad": 120, "unidad_consumo": "g"},
@@ -3219,7 +3220,7 @@ def load_kyte_recipes():
         "quesabirrias": "Queso manchego",
         "enfrijoladas": "Queso manchego",
     }
-    new_recipe_products = {"enchiladas suizas", "quesabirrias", "enfrijoladas"}
+    new_recipe_products = {"birria", "enchiladas suizas", "quesabirrias", "enfrijoladas"}
     for index, row in dataframe.iterrows():
         product_key = normalize_kyte_text(row["producto_final"])
         ingredient_key = normalize_kyte_text(row["insumo_preparado"])
