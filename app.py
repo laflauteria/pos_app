@@ -5169,6 +5169,13 @@ def latest_recipe_cost_record(history, tipo, categoria, producto):
 def latest_purchase_costs(purchases):
     if purchases.empty:
         return {}
+    catalog = load_purchase_catalog(include_inactive=True)
+    inactive_products = set(
+        catalog.loc[~catalog["activo"], "producto"]
+        .astype(str)
+        .str.strip()
+        .str.casefold()
+    )
     ordered = purchases.copy()
     ordered["_fecha_compra_orden"] = pd.to_datetime(
         ordered["fecha_compra"].astype(str), errors="coerce"
@@ -5188,7 +5195,13 @@ def latest_purchase_costs(purchases):
         name = str(row.get("producto", "")).strip()
         unit = str(row.get("unidad_medida", "")).strip()
         unit_cost = pd.to_numeric(row.get("costo_unitario"), errors="coerce")
-        if not name or not unit or pd.isna(unit_cost) or unit_cost <= 0:
+        if (
+            not name
+            or name.casefold() in inactive_products
+            or not unit
+            or pd.isna(unit_cost)
+            or unit_cost <= 0
+        ):
             continue
         label = f"{name} — compra ({unit})"
         latest[label] = {
@@ -5290,6 +5303,7 @@ def save_recipe_cost_snapshot(
     _, sync_error = append_recipe_cost_to_sheet(snapshot)
     return snapshot, sync_error
 
+@st.cache_data(ttl=60, show_spinner=False)
 def load_purchase_analytics_data():
     local = load_purchases()
     try:
@@ -5380,6 +5394,7 @@ def add_purchase(fecha_compra, proveedor, proveedor_detalle, forma_pago, product
 
     df = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
     df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    load_purchase_analytics_data.clear()
     return row, gs_ok, gs_msg
 
 def update_purchase(compra_id, updates):
@@ -5459,6 +5474,7 @@ def update_purchase(compra_id, updates):
     for column, value in changed_columns.items():
         df.at[row_index, column] = value
     df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    load_purchase_analytics_data.clear()
     return True, "Compra actualizada en el historial y en Google Sheets cuando estaba sincronizada."
 
 def delete_purchase(compra_id):
@@ -5486,6 +5502,7 @@ def delete_purchase(compra_id):
 
     df = df.loc[~matching].copy()
     df.to_csv(PURCHASES_FILE, index=False, encoding="utf-8-sig")
+    load_purchase_analytics_data.clear()
     return True, "Compra eliminada del historial local y de Google Sheets si se encontraba ahí."
 
 def apply_purchase_table_changes(df_original, changes):
@@ -10195,7 +10212,12 @@ def render_costeo():
             "y muestra el respaldo local. Verifica que la cuenta de servicio tenga permiso "
             "de Editor en el spreadsheet. " + sheet_error
         )
-    purchases = load_purchases()
+    purchases, purchases_error = load_purchase_analytics_data()
+    if purchases_error:
+        st.warning(
+            "No se pudieron cargar todas las compras registradas; el costeo usará el respaldo local disponible. "
+            + purchases_error
+        )
     tab_recetas, tab_productos = st.tabs([
         "Costeo de recetas",
         "Costeo de productos finales",
